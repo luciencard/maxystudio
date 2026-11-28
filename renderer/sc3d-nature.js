@@ -114,7 +114,7 @@ function polarGrid(seg) {
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   return (GRIDS[seg] = geo);
 }
-const SEGMENTS = { bas: 160, moyen: 256, eleve: 384 };
+const SEGMENTS = { bas: 160, moyen: 256, eleve: 384, ultra: 560 };
 
 /** Détail de la surface : un relevé de mer (spectre de vagues de vent) calculé une fois, qui se répète sans couture. */
 let DETAIL = null;
@@ -388,7 +388,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     uniforms.uReflOn.value = 0;
     if (w.reflections === false || !camera.isPerspectiveCamera || _c.y < _o.y + 0.02) return;
     renderer.getDrawingBufferSize(_size);
-    const rw = Math.max(64, Math.round(_size.x * 0.75)), rh = Math.max(64, Math.round(_size.y * 0.75));
+    const rk = w.detail === 'ultra' ? 1 : 0.75, rw = Math.max(64, Math.round(_size.x * rk)), rh = Math.max(64, Math.round(_size.y * rk));
     if (!refl.rt) refl.rt = new THREE.WebGLRenderTarget(rw, rh, { type: THREE.HalfFloatType, samples: 4 });
     else if (refl.rt.width !== rw || refl.rt.height !== rh) refl.rt.setSize(rw, rh);
     const vc = refl.cam;
