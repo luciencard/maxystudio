@@ -260,7 +260,7 @@ vec2 mxRain(vec2 p, float t) {
 // et sa pente est rendue au reflet sous forme de flou (mxLost).
 float mxLost;
 vec2 mxDetail(vec2 p, float t, float vd, float fp) {
-  float ka = 1.0 - smoothstep(0.6, 2.5, fp), kb = 1.0 - smoothstep(1.5, 6.0, fp), kc = 1.0 - smoothstep(0.15, 0.6, fp);
+  float ka = 1.0 - smoothstep(0.06, 0.25, fp), kb = 1.0 - smoothstep(0.16, 0.7, fp), kc = 1.0 - smoothstep(0.015, 0.06, fp), ke = 1.0 - smoothstep(0.5, 2.0, fp);
   vec2 a = texture2D(uDetail, p / 9.0 + uDetO.xy + vec2(t * 0.021, t * 0.013)).rg - 0.5;
   vec2 q = mat2(0.8, -0.6, 0.6, 0.8) * p;
   vec2 b = texture2D(uDetail, q / 23.0 + uDetO2 - vec2(t * 0.011, -t * 0.017)).rg - 0.5;
@@ -269,8 +269,9 @@ vec2 mxDetail(vec2 p, float t, float vd, float fp) {
   mxLost = 0.55 * (1.0 - ka) + wb * (1.0 - kb) + wc * (1.0 - kc);
   // grande échelle (60 m) : la mer garde son grain jusqu'à l'horizon
   vec2 e = texture2D(uDetail, q.yx / 61.0 + uDetO.zw * 0.044 + vec2(t * 0.006, -t * 0.004)).rg - 0.5;
-  float we = 0.6 * smoothstep(30.0, 300.0, vd);
-  return a * 0.55 * ka + b * wb * kb + c.yx * wc * kc + e * we;
+  float we = 0.55 * smoothstep(30.0, 300.0, vd);
+  mxLost += we * (1.0 - ke);
+  return a * 0.55 * ka + b * wb * kb + c.yx * wc * kc + e * we * ke;
 }
 // Profondeur sous la surface (fond = premier terrain de la scène) : grande si pas de terrain
 float mxDepth(vec3 w) {
@@ -326,7 +327,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
   // nappes de calme (vent plus faible par endroits) : bandes plus lisses qui reflètent mieux le ciel
   float slick = smoothstep(0.55, 0.8, mxNoise(wq / 140.0 + vec2(uTime * 0.004, 0.0)) * 0.7 + mxNoise(fp / 47.0) * 0.3);
-  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.45) + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.26, 0.0, 1.0);`)
+  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.45) + foam * 0.55 + uRain * 0.12 + smoothstep(20.0, 500.0, length(vViewPosition)) * 0.36, 0.0, 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition), fpx = length(fwidth(vWorldWater.xz));
@@ -336,7 +337,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     vec3 nv = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
     vec3 dnx = dFdx(nv), dny = dFdy(nv);
     float nvar = min(0.25, dot(dnx, dnx) + dot(dny, dny)) + mxLost * dk * 0.06;
-    roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + nvar * 3.0));
+    roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + nvar * 4.5));
     normal = nv;
   }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -819,7 +820,7 @@ function makeVolClouds() {
   const uniforms = {
       uNoise: { value: cloudNoise3D() }, uTime: { value: 0 }, uCover: { value: 0.2 }, uBase: { value: 380 }, uTop: { value: 1000 }, uDens: { value: 1 },
       uSun: { value: new THREE.Vector3(0, 1, 0) }, uLight: { value: new THREE.Color(1, 1, 1) }, uAmbTop: { value: new THREE.Color(0.4, 0.5, 0.7) }, uAmbBot: { value: new THREE.Color(0.2, 0.22, 0.27) },
-      uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 110 }, uMaxD: { value: 16000 },
+      uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 150 }, uMaxD: { value: 16000 },
       uCol: { value: null }, uDst: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uOrigin: { value: new THREE.Vector3() }
   };
   const march = new THREE.ShaderMaterial({
@@ -833,9 +834,13 @@ function makeVolClouds() {
       float gFar;
       float hg(float mu, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * mu, 1.5); }
       float dens(vec3 p, bool fine) {
-        float hf = (p.y - uBase) / (uTop - uBase);
-        if (hf <= 0.0 || hf >= 1.0) return 0.0;
         vec3 q = p + uOrigin + vec3(uWind.x, 0.0, uWind.y) * uTime;
+        // chaque nuage a sa propre base (±30 % de la couche) et sa hauteur : certains restent bas, d'autres montent en tours
+        float T = uTop - uBase;
+        float vb = clamp((texture(uNoise, vec3(q.xz / 5200.0, 0.13)).r - 0.5) / 0.34, 0.0, 1.0);
+        float vt = clamp((texture(uNoise, vec3(q.xz / 3100.0, 0.61)).r - 0.5) / 0.34, 0.0, 1.0);
+        float hf = (p.y - (uBase + (vb - 0.5) * T * 0.6)) / (T * mix(0.45, 1.7, vt * vt));
+        if (hf <= 0.0 || hf >= 1.0) return 0.0;
         // Carte des nuages vue du ciel (2D) : où il y a un nuage et sa hauteur ; le bruit 3D sculpte ensuite les bosses
         // (les valeurs du bruit vont de 0,5 à 0,84 : ramenées entre 0 et 1)
         float wm = clamp((texture(uNoise, vec3(q.xz / 2500.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0);
@@ -856,28 +861,29 @@ function makeVolClouds() {
         vec3 ro = cameraPosition, rd = normalize(vW - cameraPosition);
         float t0, t1;
         oCol = vec4(0.0); oDst = vec4(0.0);
-        if (abs(rd.y) < 1e-4) { if (ro.y < uBase || ro.y > uTop) return; t0 = 0.0; t1 = uMaxD; }
-        else { float a = (uBase - ro.y) / rd.y, b = (uTop - ro.y) / rd.y; t0 = max(min(a, b), 0.0); t1 = min(max(a, b), uMaxD); }
+        float sLo = uBase - 0.3 * (uTop - uBase), sHi = uBase + 2.0 * (uTop - uBase);   // la couche entière (bases et tours comprises)
+        if (abs(rd.y) < 1e-4) { if (ro.y < sLo || ro.y > sHi) return; t0 = 0.0; t1 = uMaxD; }
+        else { float a = (sLo - ro.y) / rd.y, b = (sHi - ro.y) / rd.y; t0 = max(min(a, b), 0.0); t1 = min(max(a, b), uMaxD); }
         if (t1 <= t0) return;
         float mu = dot(rd, uSun);
         float ph = min(6.0, mix(hg(mu, 0.7), hg(mu, -0.2), 0.35));
         float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float t = t0, T = 1.0, tD = -1.0, fineLeft = 0.0; vec3 L = vec3(0.0);
         float dt = max(12.0, t0 * 0.012); t += dt * jit;
-        for (int i = 0; i < 128; i++) {
+        for (int i = 0; i < 160; i++) {
           if (float(i) >= uSteps || t > t1) break;
           vec3 p = ro + rd * t;
           gFar = 1.0 - smoothstep(1500.0, 6000.0, t);   // au loin, pas de détail plus fin qu'un pixel (pas de grain)
           float d = dens(p, true);
           // Entrée dans un nuage après un grand pas : on recule et on avance finement (pas de rayures)
           bool back = d > 0.002 && fineLeft <= 0.0 && dt > 30.0 && t > t0 + dt;
-          if (back) { t -= dt * (0.6 + 0.35 * jit); fineLeft = 6.0; dt = max(10.0, t * 0.011); }
+          if (back) { t -= dt * (0.6 + 0.35 * jit); fineLeft = 6.0; dt = max(9.0, t * 0.0065); }
           else {
             if (d > 0.002) {
               // Lumière du soleil à travers le nuage (de plus en plus loin)
               float od = 0.0, s = 0.0, lk = t > 2000.0 ? 2.0 : 1.0;
               for (int j = 1; j <= 4; j++) { float l = float(j * j) * 18.0 * lk; od += dens(p + uSun * (s + l * 0.5), false) * l; s += l; }
-              float hf = clamp((p.y - uBase) / (uTop - uBase), 0.0, 1.0);
+              float hf = clamp((p.y - uBase) / (1.6 * (uTop - uBase)), 0.0, 1.0);
               float sig = 0.062 * d;
               float beer = exp(-od * 0.006) * 0.75 + exp(-od * 0.0015) * 0.25;
               float powder = 1.0 - exp(-d * 8.0);
@@ -888,7 +894,7 @@ function makeVolClouds() {
               if (tD < 0.0 && T < 0.55) tD = t;
             }
             t += dt; fineLeft -= 1.0;
-            dt = (d > 0.002 || fineLeft > 0.0 ? max(10.0, t * 0.011) : max(35.0, t * 0.05)) * (0.7 + 0.6 * fract(jit + float(i) * 0.618034));
+            dt = (d > 0.002 || fineLeft > 0.0 ? max(9.0, t * 0.0065) : max(30.0, t * 0.035)) * (0.7 + 0.6 * fract(jit + float(i) * 0.618034));
           }
           if (T < 0.015) break;
         }
