@@ -148,6 +148,10 @@ declare namespace Maxy {
     setTime(hour: number): boolean;
     readonly time: number | null;
     setWaveHeight(meters: number): void;
+    /** Sillage d'écume au point (x, z) : à appeler souvent derrière un objet qui avance (planche, bateau). */
+    trail(x: number, z: number, width?: number): boolean;
+    /** Gerbe d'eau projetée dans la direction (dx, dz), par exemple sous une planche qui tourne. */
+    spray(x: number, y: number, z: number, dx?: number, dz?: number, amount?: number): boolean;
   };
   /** Jeu en ligne, avec le compte MaxyGame du joueur. */
   const net: {

@@ -3,11 +3,12 @@
 // Utilisé par l'éditeur (vue Scène) et par le moteur de jeu, pour que les deux montrent exactement la même chose.
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 
 export const WEATHER_NAMES = { clair: 'Ciel clair', nuageux: 'Nuageux', pluie: 'Pluie', orage: 'Orage', brouillard: 'Brouillard', neige: 'Neige' };
 // Réglages de chaque météo : trouble de l'air, couverture nuageuse, lumière, force des vagues, brouillard, précipitations
 const WEATHER = {
-  clair: { turbidity: 2.5, rayleigh: 1.2, clouds: 0.18, light: 1, waves: 1, fogNear: 0, fogFar: 0, rain: 0, snow: 0 },
+  clair: { turbidity: 3.2, rayleigh: 2.1, clouds: 0.18, light: 1, waves: 1, fogNear: 260, fogFar: 2300, rain: 0, snow: 0 },
   nuageux: { turbidity: 7, rayleigh: 2, clouds: 0.62, light: 0.62, waves: 1.35, fogNear: 250, fogFar: 1400, rain: 0, snow: 0 },
   pluie: { turbidity: 12, rayleigh: 2.6, clouds: 0.9, light: 0.36, waves: 1.7, fogNear: 60, fogFar: 520, rain: 1, snow: 0 },
   orage: { turbidity: 18, rayleigh: 3.2, clouds: 1, light: 0.2, waves: 2.6, fogNear: 40, fogFar: 330, rain: 1.6, snow: 0 },
@@ -27,8 +28,9 @@ export function defaultWater() {
 const SEGMENTS = { bas: 128, moyen: 224, eleve: 320 };
 
 // ---------------------------------------------------------------- Vagues (mêmes calculs sur le processeur et la carte graphique)
-const WAVE_SHAPE = [[1, 0, 0.5], [0.61, 28, 0.26], [0.38, -37, 0.15], [0.23, 62, 0.08], [0.14, -71, 0.045]];
-/** Les 5 vagues d'un plan d'eau : direction, nombre d'onde, amplitude, raideur, vitesse. */
+const WAVE_SHAPE = [[1, 0, 0.44], [0.74, 17, 0.24], [0.56, -23, 0.16], [0.41, 39, 0.1], [0.3, -51, 0.068], [0.22, 71, 0.046], [0.16, -9, 0.031], [0.115, 31, 0.021]];
+const NW = WAVE_SHAPE.length;
+/** Les vagues d'un plan d'eau : direction, nombre d'onde, amplitude, raideur, vitesse. */
 function waveSet(w, weatherFactor = 1) {
   if (!w.waves) return [];
   const H = Math.max(0, +w.height || 0) * weatherFactor, L = Math.max(2, +w.length || 36), base = ((+w.direction || 0) * Math.PI) / 180;
@@ -61,8 +63,8 @@ function rippleHeight(ripples, x, z, t) {
 
 const GLSL_WAVES = /* glsl */`
 uniform float uTime;
-uniform vec4 uWave[5];     // dx, dz, k, A
-uniform vec2 uWaveQC[5];   // Q, c
+uniform vec4 uWave[8];     // dx, dz, k, A
+uniform vec2 uWaveQC[8];   // Q, c
 uniform vec4 uRip[8];      // x, z, t0, force
 varying float vCrest;
 varying vec3 vWorldWater;
@@ -79,7 +81,7 @@ float maxyRipple(vec2 p) {
 }
 vec3 maxyWaves(vec2 p, out vec3 n) {
   vec3 d = vec3(0.0); n = vec3(0.0, 1.0, 0.0); float crest = 0.0, amp = 0.0;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 8; i++) {
     vec4 w = uWave[i]; float Q = uWaveQC[i].x, c = uWaveQC[i].y;
     float f = w.z * (dot(w.xy, p) - c * uTime);
     float cf = cos(f), sf = sin(f);
@@ -104,8 +106,12 @@ export function buildWater(def) {
   const geo = new THREE.PlaneGeometry(size, size, seg, seg).rotateX(-Math.PI / 2);
   const uniforms = {
     uTime: { value: 0 },
-    uWave: { value: Array.from({ length: 5 }, () => new THREE.Vector4()) },
-    uWaveQC: { value: Array.from({ length: 5 }, () => new THREE.Vector2()) },
+    uWave: { value: Array.from({ length: NW }, () => new THREE.Vector4()) },
+    uWaveQC: { value: Array.from({ length: NW }, () => new THREE.Vector2()) },
+    uTrail: { value: Array.from({ length: 24 }, () => new THREE.Vector4(0, 0, -99, 0)) },
+    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uSunK: { value: 1 },
+    uChop: { value: 1 },
     uRip: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
     uShallow: { value: new THREE.Color(w.shallow) },
     uFoam: { value: w.foam ? 1 : 0 },
@@ -121,6 +127,38 @@ export function buildWater(def) {
       .replace('#include <beginnormal_vertex>', `vec3 wp0 = (modelMatrix * vec4(position, 1.0)).xyz; vec3 waveN; vec3 waveD = maxyWaves(wp0.xz, waveN); vec3 objectNormal = waveN;`)
       .replace('#include <begin_vertex>', 'vec3 transformed = position + waveD; vWorldWater = wp0 + waveD;');
     sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying vec3 vWorldWater;
+uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop;
+// Gouttes de pluie : un cercle qui s'ouvre dans chaque case de 0,6 m, à un moment au hasard
+float mxH2(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15743.123); }
+vec2 mxRain(vec2 p, float t) {
+  vec2 s = vec2(0.0);
+  for (int l = 0; l < 2; l++) {
+    vec2 q = p * (1.7 + float(l) * 1.4) + float(l) * 7.3;
+    vec2 i = floor(q), f = fract(q) - 0.5;
+    float ph = fract(t * 0.85 + mxH2(i));
+    vec2 c = f - (vec2(mxH2(i + 3.1), mxH2(i + 5.7)) - 0.5) * 0.5;
+    float d = length(c), rad = ph * 0.45;
+    float w = exp(-pow((d - rad) * 26.0, 2.0)) * (1.0 - ph);
+    s += c / (d + 1e-3) * w * 1.1;
+  }
+  return s;
+}
+// Petit clapot : 9 ondes courtes (25 cm à 3 m), seulement pour la lumière (pas de géométrie).
+// Pentes faibles comme en vrai (environ 0,06 chacune) ; les plus fines s'effacent avant de scintiller.
+vec2 mxChop(vec2 p, float t, float dist) {
+  vec2 s = vec2(0.0);
+  const float L[9] = float[9](3.1, 2.3, 1.7, 1.2, 0.83, 0.57, 0.41, 0.31, 0.24);
+  const float D[9] = float[9](0.2, -0.9, 1.7, -2.4, 2.9, -0.4, 1.1, -1.6, 2.3);
+  for (int i = 0; i < 9; i++) {
+    float keep = 1.0 - smoothstep(L[i] * 9.0, L[i] * 28.0, dist);
+    if (keep <= 0.0) continue;
+    vec2 d = vec2(sin(D[i]), cos(D[i]));
+    float k = 6.2831853 / L[i], c = sqrt(9.81 / k);
+    float a = 0.0105 * L[i];
+    s += d * (a * k * cos(k * (dot(d, p) - c * t) + float(i) * 1.7)) * keep;
+  }
+  return s;
+}
 float mxHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(mxHash(i), mxHash(i + vec2(1, 0)), u.x), mix(mxHash(i + vec2(0, 1)), mxHash(i + vec2(1, 1)), u.x), u.y); }
@@ -129,11 +167,38 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   // Crêtes plus claires (la lumière traverse l'eau) et écume sur le haut des vagues
   float crest = smoothstep(0.15, 0.95, vCrest);
   diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, crest * 0.55);
-  float foamN = mxNoise(vWorldWater.xz * 0.9 + uTime * 0.25) * 0.6 + mxNoise(vWorldWater.xz * 3.1 - uTime * 0.4) * 0.4;
-  float foam = uFoam * smoothstep(0.62, 0.98, vCrest + foamN * 0.35);
+  // Écume en filaments sur les crêtes, plus le sillage laissé par les objets (planche, bateau...)
+  vec2 fp = vWorldWater.xz;
+  float f1 = mxNoise(fp * 0.55 + vec2(uTime * 0.11, 0.0)), f2 = mxNoise(fp * 2.3 - vec2(0.0, uTime * 0.3)), f3 = mxNoise(fp * 7.0 + uTime * 0.5);
+  float streaks = smoothstep(0.42, 0.78, f1 * 0.55 + f2 * 0.3 + f3 * 0.15);
+  float foam = uFoam * smoothstep(0.5, 0.97, vCrest + (f1 - 0.5) * 0.4) * (0.3 + 0.7 * streaks);
+  float wake = 0.0;
+  for (int i = 0; i < 24; i++) {
+    float age = uTime - uTrail[i].z;
+    if (age < 0.0 || age > 7.0 || uTrail[i].w <= 0.0) continue;
+    float w = uTrail[i].w * (1.0 + age * 0.35);
+    float d = distance(fp, uTrail[i].xy);
+    wake += exp(-d * d / (w * w)) * (1.0 - age / 7.0);
+  }
+  foam = clamp(foam + min(1.0, wake) * (0.35 + 0.65 * streaks), 0.0, 1.0);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 0.97), foam);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-  roughnessFactor = clamp(roughnessFactor + foam * 0.55 + uRain * 0.12, 0.0, 1.0);`);
+  // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
+  roughnessFactor = clamp(roughnessFactor + foam * 0.55 + uRain * 0.12 + smoothstep(12.0, 380.0, length(vViewPosition)) * 0.2, 0.0, 1.0);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  {
+    float vd = length(vViewPosition);
+    vec2 sl = mxChop(vWorldWater.xz, uTime, vd) * uChop * (1.0 + uRain * 0.6) + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0);
+    normal = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
+  }`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  {
+    // Lumière qui traverse le haut des vagues (effet turquoise quand on regarde vers le soleil)
+    vec3 V = normalize(cameraPosition - vWorldWater);
+    float back = pow(clamp(dot(V, -uSunDir) + 0.15, 0.0, 1.0), 3.0);
+    float thin = smoothstep(-0.1, 0.85, vCrest);
+    totalEmissiveRadiance += uShallow * (back * thin * 1.4 + thin * 0.12) * uSunK * (1.0 - foam);
+  }`);
   };
   mat.customProgramCacheKey = () => 'maxy-water';
   const mesh = new THREE.Mesh(geo, mat);
@@ -157,7 +222,7 @@ function setWaves(mesh, factor) {
   const st = mesh.userData.water;
   st.factor = factor;
   st.waves = waveSet(st.def, factor);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < NW; i++) {
     const v = st.waves[i];
     st.uniforms.uWave.value[i].set(v ? v.dx : 0, v ? v.dz : 0, v ? v.k : 0, v ? v.A : 0);
     st.uniforms.uWaveQC.value[i].set(v ? v.Q : 0, v ? v.c : 0);
@@ -195,7 +260,13 @@ function dropsFor(world) {
   const N = 600;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3).fill(-9999), 3));
-  const p = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xe8f6ff, size: 0.18, transparent: true, opacity: 0.9, depthWrite: false }));
+  // Gouttes rondes et douces (pas de carrés)
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const gx = c.getContext('2d'), grad = gx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.45, 'rgba(235,248,255,0.75)'); grad.addColorStop(1, 'rgba(235,248,255,0)');
+  gx.fillStyle = grad; gx.fillRect(0, 0, 32, 32);
+  const tex = new THREE.CanvasTexture(c);
+  const p = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xf2fbff, map: tex, size: 0.22, transparent: true, opacity: 0.95, depthWrite: false, alphaTest: 0.02 }));
   p.frustumCulled = false; p.name = '__drops';
   world.scene.add(p);
   world.drops = { points: p, vel: new Float32Array(N * 3), life: new Float32Array(N), next: 0, N };
@@ -226,35 +297,127 @@ export function splash(world, x, y, z, strength = 1) {
   return true;
 }
 
-// ---------------------------------------------------------------- Ciel, soleil, lune, étoiles, nuages, pluie
-function moonTexture() {
-  const c = document.createElement('canvas'); c.width = c.height = 256;
-  const g = c.getContext('2d');
-  const glow = g.createRadialGradient(128, 128, 40, 128, 128, 128);
-  glow.addColorStop(0, 'rgba(220,230,255,0.35)'); glow.addColorStop(1, 'rgba(220,230,255,0)');
-  g.fillStyle = glow; g.fillRect(0, 0, 256, 256);
-  g.fillStyle = '#e9ecf2'; g.beginPath(); g.arc(128, 128, 46, 0, Math.PI * 2); g.fill();
-  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < 26; i++) {
-    const a = rnd() * Math.PI * 2, r = rnd() * 38, s = 3 + rnd() * 9;
-    g.fillStyle = `rgba(150,156,170,${0.25 + rnd() * 0.35})`;
-    g.beginPath(); g.arc(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, s, 0, Math.PI * 2); g.fill();
+/** Sillage d'écume au point (x, z), largeur en mètres (appelé souvent derrière un objet qui avance). */
+export function trail(world, x, z, width = 0.8) {
+  const hit = waterAt(world, x, z);
+  if (!hit) return false;
+  const st = hit.water.userData.water;
+  st.trail = st.trail || [];
+  st.trail.push({ x, z, t: st.uniforms.uTime.value, w: Math.max(0.1, Math.min(6, +width || 0.8)) });
+  if (st.trail.length > 24) st.trail.shift();
+  st.trail.forEach((r, i) => st.uniforms.uTrail.value[i].set(r.x, r.z, r.t, r.w));
+  return true;
+}
+/** Gerbe d'eau projetée de côté (dx, dz : direction), par exemple sous une planche qui tourne. */
+export function spray(world, x, y, z, dx = 0, dz = 0, amount = 1) {
+  const hit = waterAt(world, x, z);
+  if (!hit || hit.water.userData.water.def.splashes === false) return false;
+  const d = dropsFor(world), pos = d.points.geometry.attributes.position.array;
+  const n = Math.round(14 * Math.max(0.1, Math.min(3, +amount || 1)));
+  const len = Math.hypot(dx, dz) || 1;
+  for (let i = 0; i < n; i++) {
+    const k = d.next = (d.next + 1) % d.N, sp = 3 + Math.random() * 4 * amount;
+    pos[k * 3] = x + (Math.random() - 0.5) * 0.4; pos[k * 3 + 1] = hit.height + 0.05; pos[k * 3 + 2] = z + (Math.random() - 0.5) * 0.4;
+    d.vel[k * 3] = (dx / len) * sp + (Math.random() - 0.5) * 1.5; d.vel[k * 3 + 1] = 1.5 + Math.random() * 3 * amount; d.vel[k * 3 + 2] = (dz / len) * sp + (Math.random() - 0.5) * 1.5;
+    d.life[k] = 0.9 + Math.random() * 0.5;
   }
+  d.points.geometry.attributes.position.needsUpdate = true;
+  return true;
+}
+
+// ---------------------------------------------------------------- Ciel, soleil, lune, étoiles, nuages, pluie
+const rand = seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+function valueNoise(rnd, size) {
+  const g = new Float32Array(size * size);
+  for (let i = 0; i < g.length; i++) g[i] = rnd();
+  return (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+    const at = (a, b) => g[((b % size + size) % size) * size + ((a % size + size) % size)];
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    return (at(xi, yi) * (1 - sx) + at(xi + 1, yi) * sx) * (1 - sy) + (at(xi, yi + 1) * (1 - sx) + at(xi + 1, yi + 1) * sx) * sy;
+  };
+}
+/** Lune : disque avec assombrissement du bord, « mers » sombres et cratères éclairés d'un côté. */
+function moonTexture() {
+  const S = 512, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d'), img = g.createImageData(S, S), d = img.data;
+  const nz = valueNoise(rand(5), 64);
+  const fbm = (x, y) => nz(x, y) * 0.5 + nz(x * 2.1, y * 2.1) * 0.25 + nz(x * 4.3, y * 4.3) * 0.125 + nz(x * 8.7, y * 8.7) * 0.0625;
+  const R = S * 0.46, cx = S / 2;
+  const rnd = rand(17), craters = Array.from({ length: 70 }, () => ({ x: (rnd() - 0.5) * 1.7 * R, y: (rnd() - 0.5) * 1.7 * R, r: R * (0.02 + rnd() ** 3 * 0.12) }));
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const dx = x - cx, dy = y - cx, rr = Math.hypot(dx, dy) / R, i = (y * S + x) * 4;
+    if (rr > 1) { d[i + 3] = 0; continue; }
+    const limb = Math.pow(1 - rr * rr, 0.25);
+    const maria = fbm(x / 70, y / 70);
+    let v = 0.86 - Math.max(0, maria - 0.47) * 1.5 + (fbm(x / 9, y / 9) - 0.47) * 0.12;
+    for (const k of craters) {
+      const q = Math.hypot(dx - k.x, dy - k.y) / k.r;
+      if (q < 1.25) v += q < 1 ? -0.1 * (1 - q) + (((dx - k.x) + (dy - k.y)) / k.r) * -0.05 : 0.06 * (1.25 - q) * 4;
+    }
+    v = Math.max(0.25, Math.min(1, v)) * limb;
+    d[i] = v * 236; d[i + 1] = v * 238; d[i + 2] = v * 242; d[i + 3] = 255 * Math.min(1, (1 - rr) * 60);
+  }
+  g.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-function makeStars() {
-  const N = 2600, pos = new Float32Array(N * 3);
-  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let i = 0; i < N; i++) {
-    const u = rnd() * 2 - 1, a = rnd() * Math.PI * 2, r = Math.sqrt(1 - u * u);
-    pos.set([Math.cos(a) * r * 1500, Math.abs(u) * 1500, Math.sin(a) * r * 1500], i * 3);
-  }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  const p = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0, depthWrite: false, fog: false }));
-  p.name = '__stars'; p.renderOrder = -2; p.frustumCulled = false;
-  return p;
+function glowTexture(inner, outer) {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gr.addColorStop(0, inner); gr.addColorStop(0.18, inner.replace(/[\d.]+\)$/, '0.45)')); gr.addColorStop(1, outer);
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  return new THREE.CanvasTexture(c);
 }
+function flareTexture(ring) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, ring ? 40 : 0, 64, 64, 64);
+  gr.addColorStop(0, ring ? 'rgba(255,240,220,0)' : 'rgba(255,255,255,0.9)'); gr.addColorStop(ring ? 0.7 : 0.3, 'rgba(255,230,200,0.35)'); gr.addColorStop(1, 'rgba(255,220,180,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+/** Étoiles : beaucoup de faibles, quelques brillantes, couleurs légèrement différentes (bleues, blanches, orangées). */
+function makeStars() {
+  const grp = new THREE.Group(); grp.name = '__stars';
+  const rnd = rand(11);
+  for (const [N, size] of [[3000, 1.4], [260, 3]]) {
+    const pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      const u = rnd() * 2 - 1, a = rnd() * Math.PI * 2, r = Math.sqrt(1 - u * u);
+      pos.set([Math.cos(a) * r * 1500, Math.abs(u) * 1500, Math.sin(a) * r * 1500], i * 3);
+      const t = rnd();
+      col.set(t < 0.2 ? [0.75, 0.85, 1] : t > 0.85 ? [1, 0.85, 0.7] : [1, 1, 1], i * 3);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const p = new THREE.Points(g, new THREE.PointsMaterial({ size, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0, depthWrite: false, fog: false, map: glowTexture('rgba(255,255,255,1)', 'rgba(255,255,255,0)') }));
+    p.renderOrder = -2; p.frustumCulled = false;
+    grp.add(p);
+  }
+  return grp;
+}
+/** Ciel de nuit : bleu très sombre, plus clair à l'horizon et autour de la lune (fondu par-dessus le ciel physique). */
+function makeNightDome() {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, transparent: true, depthWrite: false, fog: false,
+    uniforms: { uNight: { value: 0 }, uMoon: { value: new THREE.Vector3(0, 1, 0) }, uTwilight: { value: 0 } },
+    vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform float uNight; uniform vec3 uMoon; uniform float uTwilight; varying vec3 vD;
+      void main(){
+        float h = max(vD.y, 0.0);
+        vec3 zen = vec3(0.004, 0.009, 0.028), hor = vec3(0.028, 0.045, 0.09);
+        vec3 col = mix(hor, zen, pow(h, 0.45));
+        // Lueur bleutée autour de la lune, lueur chaude sur l'horizon juste après le coucher
+        col += vec3(0.05, 0.07, 0.12) * pow(max(dot(vD, normalize(uMoon)), 0.0), 8.0);
+        col += vec3(0.16, 0.07, 0.03) * uTwilight * exp(-h * 9.0);
+        if (vD.y < 0.0) col = hor * 0.6;
+        gl_FragColor = vec4(col, uNight);
+      }`
+  });
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1450, 48, 24), mat);
+  m.name = '__night'; m.renderOrder = -3; m.frustumCulled = false;
+  return m;
+}
+/** Nuages en volume : formes gonflées (bruit déformé), dessous sombre, bords lumineux côté soleil, voile d'altitude. */
 function makeClouds() {
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide, transparent: true, depthWrite: false, fog: false,
@@ -263,34 +426,52 @@ function makeClouds() {
     fragmentShader: `uniform float uTime; uniform float uCover; uniform vec3 uSun; uniform vec3 uLight; uniform float uDark; varying vec3 vD;
       float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float n(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), u.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), u.x), u.y); }
-      float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 6; i++) { v += a * n(p); p = p * 2.03 + 3.1; a *= 0.5; } return v; }
+      float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * n(p); p = p * 2.02 + 3.1; a *= 0.5; } return v; }
+      float cloud(vec2 p){ vec2 q = vec2(fbm(p * 0.7 + vec2(0.0, uTime * 0.01)), fbm(p * 0.7 + vec2(5.2, 1.3) - uTime * 0.008)); return fbm(p + 0.75 * q); }
       void main(){
-        if (vD.y < 0.0) discard;
-        vec2 uv = vD.xz / (vD.y + 0.12) * 1.4 + vec2(uTime * 0.006, uTime * 0.002);
-        float f = fbm(uv);
-        float d = smoothstep(1.0 - uCover, 1.0 - uCover + 0.35, f);
-        float lit = clamp(0.55 + 0.45 * fbm(uv + uSun.xz * 0.12), 0.0, 1.0);
-        vec3 col = mix(vec3(0.32, 0.34, 0.38) * uDark, uLight, lit * (1.0 - uCover * 0.55));
-        // Par temps couvert, les nuages descendent jusqu'à l'horizon
-        float fade = mix(smoothstep(0.0, 0.18, vD.y), 1.0, smoothstep(0.55, 0.95, uCover));
-        gl_FragColor = vec4(col, d * fade * 0.97);
+        if (vD.y < -0.02) discard;
+        float hgt = max(vD.y, 0.0);
+        vec2 uv = vD.xz / (hgt + 0.18) * mix(0.75, 0.45, uCover) + vec2(uTime * 0.004, uTime * 0.0015);
+        float c = cloud(uv);
+        float lo = 1.0 - uCover * 0.8 - 0.1;
+        float dens = smoothstep(lo, lo + 0.3, c);
+        // Lumière : plus clair là où le nuage s'amincit vers le soleil (ombre propre), dessous plus sombre
+        vec2 toSun = normalize(uSun.xz + vec2(1e-4)) * 0.06;
+        float cs = cloud(uv + toSun);
+        float shade = clamp(0.62 - (cs - c) * 4.5 + (1.0 - dens) * 0.35 - smoothstep(0.55, 0.95, c) * uCover * 0.35, 0.08, 1.0);
+        float sunAng = max(dot(vD, normalize(uSun)), 0.0);
+        float silver = pow(sunAng, 10.0) * (1.0 - dens) * 1.8 + pow(sunAng, 3.0) * 0.25;
+        vec3 col = mix(vec3(0.2, 0.22, 0.27) * (0.35 + 0.65 * uDark), uLight, shade) + uLight * silver;
+        // Voile d'altitude (cirrus) étiré
+        float ci = smoothstep(0.58, 0.86, fbm(uv * vec2(0.25, 0.9) + vec2(uTime * 0.012, 0.0))) * 0.3 * (1.0 - uCover * 0.6);
+        float a = clamp(dens + ci * (1.0 - dens), 0.0, 1.0);
+        col = mix(uLight * 0.95, col, dens / (dens + ci + 1e-4));
+        float ov = smoothstep(0.55, 0.95, uCover);
+        col = mix(col, mix(uLight * 0.82, col * 0.8, dens), ov);
+        a = max(a, ov * 0.97);
+        float fade = mix(smoothstep(0.0, 0.14, vD.y), 1.0, smoothstep(0.55, 0.95, uCover));
+        gl_FragColor = vec4(col, a * fade * 0.98);
       }`
   });
-  const m = new THREE.Mesh(new THREE.SphereGeometry(1400, 48, 24), mat);
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1400, 64, 32), mat);
   m.name = '__clouds'; m.renderOrder = -1; m.frustumCulled = false;
   return m;
 }
+/** Pluie : traits de longueurs variées, inclinés par le vent ; neige : flocons qui ondulent. */
 function makeRain(snow) {
-  const N = snow ? 2600 : 5200;
+  const N = snow ? 2600 : 6500;
   const g = new THREE.BufferGeometry();
   const pos = new Float32Array(N * (snow ? 3 : 6));
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   const obj = snow
-    ? new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.14, transparent: true, opacity: 0.9, depthWrite: false }))
-    : new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xaebfd0, transparent: true, opacity: 0.45, depthWrite: false }));
+    ? new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.16, transparent: true, opacity: 0.9, depthWrite: false, map: glowTexture('rgba(255,255,255,1)', 'rgba(255,255,255,0)') }))
+    : new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xc3d0dc, transparent: true, opacity: 0.32, depthWrite: false }));
   obj.frustumCulled = false; obj.name = snow ? '__snow' : '__rain';
-  const seeds = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) seeds.set([Math.random() * 60 - 30, Math.random() * 40, Math.random() * 60 - 30], i * 3);
+  const seeds = new Float32Array(N * 4);
+  for (let i = 0; i < N; i++) {
+    const r = Math.pow(Math.random(), 0.6) * 32, a = Math.random() * Math.PI * 2;   // plus de gouttes près de la caméra
+    seeds.set([Math.cos(a) * r, Math.random() * 40, Math.sin(a) * r, 0.5 + Math.random() * 0.9], i * 4);
+  }
   obj.userData = { N, seeds, snow };
   return obj;
 }
@@ -301,7 +482,7 @@ export function applyNature(world, env) {
   const on = !!nat.realistic;
   if (world.sky) world.sky.visible = !on;
   if (!on) {
-    for (const k of ['physSky', 'stars', 'moon', 'clouds', 'rain', 'snow']) if (world[k]) world[k].visible = false;
+    for (const k of ['physSky', 'night', 'stars', 'moon', 'moonGlow', 'sunGlow', 'flareAnchor', 'clouds', 'rain', 'snow']) if (world[k]) world[k].visible = false;
     world.nature = null;
     return;
   }
@@ -310,10 +491,22 @@ export function applyNature(world, env) {
     world.physSky.material.fog = false;
     world.stars = makeStars();
     world.moon = new THREE.Sprite(new THREE.SpriteMaterial({ map: moonTexture(), transparent: true, depthWrite: false, fog: false }));
-    world.moon.scale.setScalar(160); world.moon.name = '__moon';
+    world.moon.scale.setScalar(70); world.moon.name = '__moon';
+    world.moonGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(200,215,255,0.5)', 'rgba(200,215,255,0)'), transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+    world.moonGlow.scale.setScalar(380); world.moonGlow.name = '__moonGlow';
+    world.sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(255,244,225,0.9)', 'rgba(255,200,140,0)'), transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+    world.sunGlow.scale.setScalar(520); world.sunGlow.name = '__sunGlow';
+    // Reflets d'objectif quand on regarde le soleil
+    world.flare = new Lensflare();
+    const ring = flareTexture(true), dot = flareTexture(false);
+    world.flare.addElement(new LensflareElement(dot, 90, 0.6));
+    world.flare.addElement(new LensflareElement(dot, 50, 0.85));
+    world.flareAnchor = new THREE.Object3D(); world.flareAnchor.name = '__flare'; world.flareAnchor.add(world.flare);
     world.clouds = makeClouds();
+    world.night = makeNightDome();
+    world.scene.add(world.night);
     world.rain = makeRain(false); world.snow = makeRain(true);
-    world.scene.add(world.physSky, world.stars, world.moon, world.clouds, world.rain, world.snow);
+    world.scene.add(world.physSky, world.stars, world.moonGlow, world.moon, world.sunGlow, world.flareAnchor, world.clouds, world.rain, world.snow);
   }
   world.physSky.visible = true;
   world.nature = { nat, clock: +nat.time || 0, flash: 0, nextFlash: 4, envKey: '', envAt: 0 };
@@ -336,7 +529,8 @@ function updateSky(world) {
   const sun = sunVector(N.clock, +nat.azimuth || 200);
   const u = world.physSky.material.uniforms;
   u.sunPosition.value.copy(sun);
-  u.turbidity.value = W.turbidity; u.rayleigh.value = W.rayleigh; u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.82;
+  const dusk = (1 - THREE.MathUtils.smoothstep(sun.y, 0.0, 0.3)) * (1 - W.clouds); // air plus chargé au coucher : ciel orangé
+  u.turbidity.value = W.turbidity + dusk * 6; u.rayleigh.value = W.rayleigh + dusk * 0.9; u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.82;
   const dayK = THREE.MathUtils.smoothstep(sun.y, -0.12, 0.12); // 0 la nuit, 1 le jour
   const lowK = 1 - THREE.MathUtils.smoothstep(sun.y, 0.02, 0.4); // soleil bas : lumière chaude
   // Lumière principale : le soleil le jour, la lune la nuit
@@ -351,20 +545,35 @@ function updateSky(world) {
   world.hemi.color.set('#bcd4ff').lerp(new THREE.Color('#ffd8b0'), lowK * dayK);
   // Étoiles, lune, nuages
   world.stars.visible = nat.stars !== false;
-  world.stars.material.opacity = (1 - dayK) * (1 - W.clouds * 0.85);
+  const starA = (1 - dayK) * (1 - W.clouds * 0.85), tw = world.waterTime || 0;
+  world.stars.children.forEach((p, i) => { p.material.opacity = starA * (i ? 0.88 + 0.12 * Math.sin(tw * 2.3) : 0.8 + 0.2 * Math.sin(tw * 3.7 + 1)); });
+  // Halo du soleil et reflets d'objectif (cachés par les nuages et la nuit)
+  const sunVis = THREE.MathUtils.smoothstep(sun.y, -0.03, 0.05) * (1 - W.clouds * 0.9);
+  world.sunGlow.visible = sunVis > 0.01; world.flareAnchor.visible = sunVis > 0.2;
+  world.sunGlow.position.copy(sun).multiplyScalar(1250);
+  world.sunGlow.material.opacity = sunVis * (0.55 + 0.45 * lowK);
+  world.sunGlow.material.color.copy(warm);
+  world.flareAnchor.position.copy(sun).multiplyScalar(1250);
   world.moon.visible = nat.moon !== false && moonDir.y > -0.05;
   world.moon.position.copy(moonDir).multiplyScalar(1300);
   world.moon.material.opacity = (1 - dayK * 0.85) * (1 - W.clouds * 0.7);
+  world.moonGlow.visible = world.moon.visible; world.moonGlow.position.copy(world.moon.position);
+  world.moonGlow.material.opacity = (1 - dayK) * (1 - W.clouds * 0.6) * 0.6;
+  const nu = world.night.material.uniforms;
+  world.night.visible = dayK < 0.999;
+  nu.uNight.value = 1 - dayK; nu.uMoon.value.copy(moonDir);
+  nu.uTwilight.value = THREE.MathUtils.smoothstep(sun.y, -0.25, -0.02) * (1 - W.clouds * 0.8);
   world.clouds.visible = nat.clouds !== false;
   const cu = world.clouds.material.uniforms;
   cu.uCover.value = W.clouds; cu.uSun.value.copy(sun);
-  cu.uLight.value.copy(warm).multiplyScalar(0.25 + 0.75 * dayK).lerp(new THREE.Color('#8a94a6'), W.clouds * 0.5);
+  cu.uLight.value.copy(warm).multiplyScalar((0.12 + 0.88 * dayK) * (0.35 + 0.65 * W.light)).lerp(new THREE.Color('#8a94a6').multiplyScalar(0.3 + 0.7 * W.light), W.clouds * 0.85);
   cu.uDark.value = 0.25 + 0.75 * dayK;
   // Brouillard de la météo (sauf si la scène a son propre brouillard)
   const envFog = world.env && world.env.fog && world.env.fog.enabled;
   if (!envFog) {
     if (W.fogFar > 0) {
-      const fc = new THREE.Color('#9aa7b4').multiplyScalar(0.25 + 0.75 * dayK);
+      const fc = new THREE.Color('#aebfd0').lerp(new THREE.Color('#d9a27a'), lowK * (1 - W.clouds)).lerp(new THREE.Color('#8d969f'), W.clouds * 0.8)
+        .multiplyScalar((0.06 + 0.94 * dayK) * (0.3 + 0.7 * W.light));
       if (!(world.scene.fog instanceof THREE.Fog)) world.scene.fog = new THREE.Fog(fc, W.fogNear, W.fogFar);
       world.scene.fog.color.copy(fc); world.scene.fog.near = W.fogNear; world.scene.fog.far = W.fogFar;
     } else world.scene.fog = null;
@@ -372,7 +581,13 @@ function updateSky(world) {
   world.rain.visible = W.rain > 0; world.snow.visible = W.snow > 0;
   // Force des vagues selon la météo
   for (const m of waters(world)) if (m.userData.water.factor !== W.waves) setWaves(m, W.waves);
-  for (const m of waters(world)) m.userData.water.uniforms.uRain.value = W.rain > 0 ? 1 : 0;
+  for (const m of waters(world)) {
+    const u = m.userData.water.uniforms;
+    u.uRain.value = W.rain > 0 ? 1 : 0;
+    u.uSunDir.value.copy(sun);
+    u.uSunK.value = dayK * W.light;
+    u.uChop.value = 0.8 + 0.4 * W.waves;
+  }
   N.dayK = dayK; N.sun = sun;
 }
 
@@ -381,14 +596,16 @@ function updatePrecip(obj, cam, dt, speed) {
   const { N, seeds, snow } = obj.userData;
   const pos = obj.geometry.attributes.position.array;
   const cx = cam ? cam.position.x : 0, cy = cam ? cam.position.y : 0, cz = cam ? cam.position.z : 0;
+  const wind = 0.16 * speed;
   for (let i = 0; i < N; i++) {
-    let y = seeds[i * 3 + 1] - dt * (snow ? 2.2 : 26) * speed;
+    const L = seeds[i * 4 + 3];
+    let y = seeds[i * 4 + 1] - dt * (snow ? 2.2 : 24 + L * 6) * speed;
     if (y < -8) y += 40;
-    seeds[i * 3 + 1] = y;
-    const sx = snow ? Math.sin(y * 0.7 + i) * 0.6 : 0;
-    const x = cx + seeds[i * 3] + sx, z = cz + seeds[i * 3 + 2], yy = cy + y - 10;
+    seeds[i * 4 + 1] = y;
+    const sx = snow ? Math.sin(y * 0.7 + i) * 0.6 : -y * wind * 0.3;
+    const x = cx + seeds[i * 4] + sx, z = cz + seeds[i * 4 + 2], yy = cy + y - 10;
     if (snow) pos.set([x, yy, z], i * 3);
-    else pos.set([x, yy, z, x + 0.05, yy + 0.9, z], i * 6);
+    else pos.set([x, yy, z, x + wind * L, yy + L, z], i * 6);
   }
   obj.geometry.attributes.position.needsUpdate = true;
 }
@@ -434,12 +651,17 @@ export function updateNature(world, dt, { camera = null, renderer = null, playin
   if (renderer) {
     renderer.toneMappingExposure = 0.42 + 0.18 * (N.dayK ?? 1);
     // Reflets : le ciel physique rendu en carte d'environnement, au plus deux fois par seconde
-    const key = `${N.sun.x.toFixed(2)}|${N.sun.y.toFixed(2)}|${nat.weather}`;
+    const key = `${N.sun.x.toFixed(2)}|${N.sun.y.toFixed(2)}|${nat.weather}|${(N.dayK ?? 1).toFixed(2)}`;
     const now = performance.now();
     if (key !== N.envKey && now - N.envAt > 500) {
       N.envKey = key; N.envAt = now;
       if (!world.pmrem) world.pmrem = new THREE.PMREMGenerator(renderer);
-      if (!world.envScene) { world.envScene = new THREE.Scene(); world.envSky = new Sky(); world.envSky.scale.setScalar(1000); world.envScene.add(world.envSky); }
+      if (!world.envScene) {
+        world.envScene = new THREE.Scene(); world.envSky = new Sky(); world.envSky.scale.setScalar(1000);
+        world.envNight = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), world.night.material);
+        world.envScene.add(world.envSky, world.envNight);
+      }
+      world.envNight.visible = world.night.visible;
       const a = world.envSky.material.uniforms, b = world.physSky.material.uniforms;
       for (const k of ['turbidity', 'rayleigh', 'mieCoefficient', 'mieDirectionalG']) a[k].value = b[k].value;
       a.sunPosition.value.copy(b.sunPosition.value);

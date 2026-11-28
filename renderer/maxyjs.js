@@ -215,7 +215,9 @@ const Maxy = {
     setWeather: w => { const W = window.__sc3d; return !!(W && W.api && W.api.setWeather(w)); },
     setTime: h => { const W = window.__sc3d; return !!(W && W.api && W.api.setTime(h)); },
     get time() { const W = window.__sc3d; return W && W.api ? W.api.timeOfDay() : null; },
-    setWaveHeight: h => { const W = window.__sc3d; if (W && W.api) W.api.setWaveHeight(h); }
+    setWaveHeight: h => { const W = window.__sc3d; if (W && W.api) W.api.setWaveHeight(h); },
+    trail: (x, z, width = 0.8) => { const W = window.__sc3d; return !!(W && W.api && W.api.trail(x, z, width)); },
+    spray: (x, y, z, dx = 0, dz = 0, amount = 1) => { const W = window.__sc3d; return !!(W && W.api && W.api.spray(x, y, z, dx, dz, amount)); }
   },
   goToScene(name) { const g = window.__maxyGoToScene; if (typeof g === 'function') setTimeout(() => g(String(name)), 0); },
   random(a = 0, b = 1) { return Number.isInteger(a) && Number.isInteger(b) ? a + Math.floor(Math.random() * (b - a + 1)) : a + Math.random() * (b - a); },

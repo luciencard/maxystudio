@@ -335,7 +335,9 @@
     setWeather: w => !!(W.world && core.setWeather(W.world, String(w))),
     setTime: h => !!(W.world && core.setTime(W.world, +h)),
     timeOfDay: () => (W.world ? core.timeOfDay(W.world) : null),
-    setWaveHeight: h => W.world && core.setWaveHeight(W.world, h)
+    setWaveHeight: h => W.world && core.setWaveHeight(W.world, h),
+    trail: (x, z, w) => !!(W.world && core.trail(W.world, +x, +z, w)),
+    spray: (x, y, z, dx, dz, n) => !!(W.world && core.spray(W.world, +x, +y, +z, +dx, +dz, n))
   };
 
   // ---------- Outils pour les blocs ----------
@@ -481,6 +483,7 @@
           rep('waterHeight', 'water height at x: [X] z: [Z]', { X: N(0), Z: N(0) }),
           cmd('splash', 'splash at x: [X] y: [Y] z: [Z] strength [S]', { X: N(0), Y: N(0), Z: N(0), S: N(1) }),
           cmd('setWaveHeight', 'set wave height to [H]', { H: N(1.2) }),
+          cmd('waterTrail', 'leave foam trail at x: [X] z: [Z] width [W]', { X: N(0), Z: N(0), W: N(0.8) }),
           cmd('setWaves', 'turn waves [ONOFF]', { ONOFF: { type: Scratch.ArgumentType.STRING, menu: 'onoff', defaultValue: 'on' } }),
           cmd('fog', 'set fog from [NEAR] to [FAR]', { NEAR: N(20), FAR: N(90) }),
           cmd('fogOff', 'remove fog'),
@@ -639,6 +642,7 @@
     setWeather(a) { return W.ready.then(() => { if (W.world && !core.setWeather(W.world, Cast.toString(a.W).toLowerCase())) print('Météo : choisis clair, nuageux, pluie, orage, brouillard ou neige (ciel réaliste activé).', 'warn'); }); }
     waterHeight(a) { if (!W.world) return 0; const r = core.waterAt(W.world, num(a.X), num(a.Z)); return r ? Math.round(r.height * 1000) / 1000 : 0; }
     splash(a) { return W.ready.then(() => { if (W.world) core.splash(W.world, num(a.X), num(a.Y), num(a.Z), num(a.S)); }); }
+    waterTrail(a) { if (W.world) core.trail(W.world, num(a.X), num(a.Z), num(a.W)); }
     setWaveHeight(a) { return W.ready.then(() => { if (W.world) core.setWaveHeight(W.world, num(a.H)); }); }
     setWaves(a) { return W.ready.then(() => { if (W.world) core.setWavesOn(W.world, a.ONOFF !== 'off'); }); }
     terrainHeight(a) {
