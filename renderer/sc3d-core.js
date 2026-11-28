@@ -9,7 +9,7 @@ import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { applyNature, buildWater, defaultNature, defaultWater, buildTree, defaultTree, terrainMaterial } from './sc3d-nature.js';
-export { updateNature, waterAt, splash, trail, spray, setWeather, setTime, timeOfDay, setWaveHeight, setWavesOn, WEATHER_NAMES, defaultNature, defaultWater, setWind, windAt, defaultTree, TREE_SPECIES } from './sc3d-nature.js';
+export { updateNature, waterAt, splash, trail, spray, setWeather, setTime, timeOfDay, setWaveHeight, setWavesOn, WEATHER_NAMES, defaultNature, defaultWater, setWind, windAt, defaultTree, TREE_SPECIES, setOrigin, buildTree } from './sc3d-nature.js';
 
 export { THREE };
 

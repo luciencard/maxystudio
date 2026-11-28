@@ -212,6 +212,7 @@ export function buildWater(def) {
     uSunK: { value: 1 },
     uChop: { value: 1 },
     uSea: { value: 1 },
+    uDetO: { value: new THREE.Vector4() }, uDetO2: { value: new THREE.Vector2() },
     uDetail: { value: detailTexture() },
     uRefl: { value: null },
     uReflMat: { value: new THREE.Matrix4() },
@@ -238,7 +239,7 @@ export function buildWater(def) {
       .replace('#include <begin_vertex>', 'vec3 transformed = gp + waveD; vWorldWater = wp0 + waveD;');
     sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying float vJac; varying vec3 vWorldWater; varying vec2 vLocalW;
 uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop; uniform float uSea; uniform float uHalf;
-uniform vec2 uWindDir; uniform sampler2D uTerr; uniform float uTerrOn; uniform mat4 uTerrInv; uniform vec4 uTerrInfo; uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
+uniform vec4 uDetO; uniform vec2 uDetO2; uniform vec2 uWindDir; uniform sampler2D uTerr; uniform float uTerrOn; uniform mat4 uTerrInv; uniform vec4 uTerrInfo; uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
 // Gouttes de pluie : un cercle qui s'ouvre dans chaque case de 0,6 m, à un moment au hasard
 float mxH2(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15743.123); }
 vec2 mxRain(vec2 p, float t) {
@@ -260,10 +261,10 @@ vec2 mxRain(vec2 p, float t) {
 float mxLost;
 vec2 mxDetail(vec2 p, float t, float vd, float fp) {
   float ka = 1.0 - smoothstep(0.05, 0.22, fp), kb = 1.0 - smoothstep(0.14, 0.6, fp), kc = 1.0 - smoothstep(0.012, 0.05, fp);
-  vec2 a = texture2D(uDetail, p / 9.0 + vec2(t * 0.021, t * 0.013)).rg - 0.5;
+  vec2 a = texture2D(uDetail, p / 9.0 + uDetO.xy + vec2(t * 0.021, t * 0.013)).rg - 0.5;
   vec2 q = mat2(0.8, -0.6, 0.6, 0.8) * p;
-  vec2 b = texture2D(uDetail, q / 23.0 - vec2(t * 0.011, -t * 0.017)).rg - 0.5;
-  vec2 c = texture2D(uDetail, p.yx / 2.7 + vec2(-t * 0.05, t * 0.03)).rg - 0.5;
+  vec2 b = texture2D(uDetail, q / 23.0 + uDetO2 - vec2(t * 0.011, -t * 0.017)).rg - 0.5;
+  vec2 c = texture2D(uDetail, p.yx / 2.7 + uDetO.zw + vec2(-t * 0.05, t * 0.03)).rg - 0.5;
   float wb = 0.7 * smoothstep(6.0, 60.0, vd), wc = 0.45 * (1.0 - smoothstep(3.0, 22.0, vd));
   mxLost = 0.55 * (1.0 - ka) + wb * (1.0 - kb) + wc * (1.0 - kc);
   return a * 0.55 * ka + b * wb * kb + c.yx * wc * kc;
@@ -328,8 +329,8 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     // Anti-scintillement : la variation de la normale d'un pixel à l'autre (et le détail retiré) devient de la rugosité
     vec3 nv = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
     vec3 dnx = dFdx(nv), dny = dFdy(nv);
-    float nvar = min(0.18, dot(dnx, dnx) + dot(dny, dny)) + mxLost * dk * 0.05;
-    roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + nvar * 1.6));
+    float nvar = min(0.25, dot(dnx, dnx) + dot(dny, dny)) + mxLost * dk * 0.06;
+    roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + nvar * 3.0));
     normal = nv;
   }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -358,7 +359,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-5';
+  mat.customProgramCacheKey = () => 'maxy-water-6';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -442,6 +443,8 @@ function setWaves(mesh, factor, wind = mesh.userData.water.wind || null) {
   const st = mesh.userData.water;
   st.factor = factor; st.wind = wind;
   st.waves = waveSet(st.def, factor, wind);
+  for (const v of st.waves) v.ph0 = v.ph;
+  applyOrigin(mesh);
   st.uniforms.uSea.value = seaState(st.def, factor);
   for (let i = 0; i < NW; i++) {
     const v = st.waves[i];
@@ -450,6 +453,24 @@ function setWaves(mesh, factor, wind = mesh.userData.water.wind || null) {
   }
 }
 
+/** Origine du monde (jeux sur de très grandes cartes, avec une origine qui suit le joueur) : l'eau continue sans saut. */
+const ORIGIN = { x: 0, z: 0 };
+function applyOrigin(mesh) {
+  const st = mesh.userData.water, u = st.uniforms, TAU = Math.PI * 2, fr = v => v - Math.floor(v);
+  for (let i = 0; i < st.waves.length; i++) {
+    const v = st.waves[i];
+    v.ph = ((v.ph0 + v.k * (v.dx * ORIGIN.x + v.dz * ORIGIN.z)) % TAU + TAU) % TAU;
+    u.uWaveQC.value[i].w = v.ph;
+  }
+  u.uDetO.value.set(fr(ORIGIN.x / 9), fr(ORIGIN.z / 9), fr(ORIGIN.z / 2.7), fr(ORIGIN.x / 2.7));
+  u.uDetO2.value.set(fr((0.8 * ORIGIN.x - 0.6 * ORIGIN.z) / 23), fr((0.6 * ORIGIN.x + 0.8 * ORIGIN.z) / 23));
+}
+export function setOrigin(world, x, z) {
+  ORIGIN.x = +x || 0; ORIGIN.z = +z || 0;
+  for (const m of waters(world)) applyOrigin(m);
+  if (world.vol) world.vol.material.uniforms.uOrigin.value.set(ORIGIN.x, 0, ORIGIN.z);
+  return true;
+}
 const tmp = { x: 0, y: 0, z: 0 };
 /** Hauteur de la surface de cette eau au point (x, z) du monde (en tenant compte du déplacement horizontal des vagues). */
 function surfaceAt(mesh, x, z, swellOnly = false) {
@@ -793,7 +814,7 @@ function makeVolClouds() {
       uNoise: { value: cloudNoise3D() }, uTime: { value: 0 }, uCover: { value: 0.2 }, uBase: { value: 380 }, uTop: { value: 1000 }, uDens: { value: 1 },
       uSun: { value: new THREE.Vector3(0, 1, 0) }, uLight: { value: new THREE.Color(1, 1, 1) }, uAmbTop: { value: new THREE.Color(0.4, 0.5, 0.7) }, uAmbBot: { value: new THREE.Color(0.2, 0.22, 0.27) },
       uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 80 }, uMaxD: { value: 16000 },
-      uCol: { value: null }, uDst: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }
+      uCol: { value: null }, uDst: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uOrigin: { value: new THREE.Vector3() }
   };
   const march = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, uniforms, depthWrite: false, depthTest: false, side: THREE.BackSide, blending: THREE.NoBlending, fog: false,
@@ -802,12 +823,12 @@ function makeVolClouds() {
       layout(location = 0) out highp vec4 oCol;
       layout(location = 1) out highp vec4 oDst;
       uniform sampler3D uNoise; uniform float uTime, uCover, uBase, uTop, uDens, uSteps, uMaxD;
-      uniform vec3 uSun, uLight, uAmbTop, uAmbBot, uHaze; uniform vec2 uWind; varying vec3 vW;
+      uniform vec3 uSun, uLight, uAmbTop, uAmbBot, uHaze, uOrigin; uniform vec2 uWind; varying vec3 vW;
       float hg(float mu, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * mu, 1.5); }
       float dens(vec3 p, bool fine) {
         float hf = (p.y - uBase) / (uTop - uBase);
         if (hf <= 0.0 || hf >= 1.0) return 0.0;
-        vec3 q = p + vec3(uWind.x, 0.0, uWind.y) * uTime;
+        vec3 q = p + uOrigin + vec3(uWind.x, 0.0, uWind.y) * uTime;
         // Carte des nuages vue du ciel (2D) : où il y a un nuage et sa hauteur ; le bruit 3D sculpte ensuite les bosses
         // (les valeurs du bruit vont de 0,5 à 0,84 : ramenées entre 0 et 1)
         float wm = clamp((texture(uNoise, vec3(q.xz / 2000.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0);
@@ -878,8 +899,8 @@ function makeVolClouds() {
     vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
     fragmentShader: `uniform sampler2D uCol; uniform sampler2D uDst; uniform vec2 uRes; uniform mat4 projectionMatrix; varying vec3 vW;
       void main(){
-        vec2 uv = gl_FragCoord.xy / uRes;
-        vec4 c = texture2D(uCol, uv);
+        vec2 uv = gl_FragCoord.xy / uRes, o = 0.85 / max(uRes * 0.5, vec2(1.0));
+        vec4 c = texture2D(uCol, uv) * 0.4 + (texture2D(uCol, uv + vec2(o.x, o.y)) + texture2D(uCol, uv + vec2(-o.x, o.y)) + texture2D(uCol, uv + vec2(o.x, -o.y)) + texture2D(uCol, uv + vec2(-o.x, -o.y))) * 0.15;
         if (c.a < 0.004) discard;
         float dist = texture2D(uDst, uv).r;
         vec3 rd = normalize(vW - cameraPosition);
@@ -1262,7 +1283,7 @@ const TREES = {
   chene: { trunk: 0.42, depth: 4, kids: [5, 3, 3, 2], angle: [0.85, 0.65, 0.6, 0.55], lenK: [0.5, 0.62, 0.6, 0.6], up: 0.22, droop: 0, wobble: 0.5, rad: 0.028, leaf: 'feuillu', leafSize: 1.7, leafN: 5, bark: 'chene', sides: 10 },
   bouleau: { trunk: 0.42, depth: 3, kids: [6, 3, 3], angle: [0.55, 0.6, 0.7], lenK: [0.42, 0.55, 0.6], up: 0.35, droop: 0.35, wobble: 0.35, rad: 0.016, leaf: 'bouleau', leafSize: 1.15, leafN: 6, bark: 'bouleau', sides: 8 },
   pin: { trunk: 0.66, depth: 3, kids: [6, 3, 2], angle: [1.05, 0.7, 0.6], lenK: [0.3, 0.6, 0.6], up: 0.5, droop: 0, wobble: 0.45, rad: 0.022, leaf: 'aiguilles', leafSize: 1.5, leafN: 5, bark: 'pin', sides: 9 },
-  sapin: { conic: true, rad: 0.022, leaf: 'aiguilles', leafSize: 1.1, bark: 'sapin', sides: 9 },
+  sapin: { conic: true, rad: 0.022, leaf: 'aiguilles', leafSize: 1.7, bark: 'sapin', sides: 9 },
   palmier: { palm: true, rad: 0.028, bark: 'palmier', sides: 10 }
 };
 function canvasTex(w, h, draw, srgb = true) {
@@ -1305,9 +1326,9 @@ function leafTexture(kind) {
     if (kind === 'aiguilles') {
       // Rameau d'aiguilles
       g.strokeStyle = '#4a3a28'; g.lineWidth = 3; g.beginPath(); g.moveTo(128, 250); g.lineTo(128, 10); g.stroke();
-      for (let i = 0; i < 420; i++) {
+      for (let i = 0; i < 760; i++) {
         const y = 14 + rnd() * 236, side = rnd() < 0.5 ? -1 : 1, L = (24 + rnd() * 26) * (0.55 + 0.45 * (y / 256)), a = side * (0.6 + rnd() * 0.5);
-        const v = 0.7 + rnd() * 0.5; g.strokeStyle = `rgb(${32 * v},${70 * v},${40 * v})`; g.lineWidth = 1.4;
+        const v = 0.7 + rnd() * 0.5; g.strokeStyle = `rgb(${32 * v},${70 * v},${40 * v})`; g.lineWidth = 2.6;
         g.beginPath(); g.moveTo(128, y); g.lineTo(128 + Math.sin(a) * L, y - Math.cos(a) * L * 0.6); g.stroke();
       }
     } else if (kind === 'palme') {
@@ -1357,7 +1378,7 @@ function treeMaterials(P) {
   if (MATS[key]) return MATS[key];
   const bark = new THREE.MeshStandardMaterial({ map: barkTexture(P.bark), roughness: 0.95, metalness: 0 });
   bark.onBeforeCompile = sh => swayShader(sh, false); bark.customProgramCacheKey = () => 'maxy-bark';
-  const leaf = new THREE.MeshStandardMaterial({ map: leafTexture(P.palm ? 'palme' : P.leaf), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.78, metalness: 0 });
+  const leaf = new THREE.MeshStandardMaterial({ map: leafTexture(P.palm ? 'palme' : P.leaf), alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.78, metalness: 0 });
   leaf.onBeforeCompile = sh => {
     swayShader(sh, true);
     // Lumière qui traverse les feuilles (vert plus vif à contre-jour)

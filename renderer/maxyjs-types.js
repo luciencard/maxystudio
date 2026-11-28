@@ -150,6 +150,10 @@ declare namespace Maxy {
     setWind(speed: number, dir?: number): boolean;
     /** Vent du moment avec les rafales (m/s) : utile pour un avion. */
     wind(): { x: number; z: number; speed: number; dir: number };
+    /** Très grandes cartes : position du monde (m) qui correspond au point 0 de la scène. L'eau et les nuages continuent sans saut quand on la déplace. */
+    setOrigin(x: number, z: number): boolean;
+    /** Un arbre généré (Group three.js : tronc puis feuillage), à placer soi-même ou à copier en InstancedMesh. */
+    tree(species: 'chene' | 'bouleau' | 'pin' | 'sapin' | 'palmier', seed?: number, height?: number): any;
     /** Heure du jour (0 à 24) : soleil, lune, étoiles. */
     setTime(hour: number): boolean;
     readonly time: number | null;

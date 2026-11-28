@@ -336,6 +336,8 @@
     setWeather: w => !!(W.world && core.setWeather(W.world, String(w))),
     setWind: (speed, dir) => !!(W.world && core.setWind(W.world, +speed, dir)),
     wind: () => core.windAt(W.world),
+    setOrigin: (x, z) => !!(W.world && core.setOrigin(W.world, +x, +z)),
+    tree: (species, seed, height) => core.buildTree({ species: String(species || 'chene'), seed: +seed || 1, height: +height || 9 }),
     setTime: h => !!(W.world && core.setTime(W.world, +h)),
     timeOfDay: () => (W.world ? core.timeOfDay(W.world) : null),
     setWaveHeight: h => W.world && core.setWaveHeight(W.world, h),

@@ -217,6 +217,8 @@ const Maxy = {
     setWeather: w => { const W = window.__sc3d; return !!(W && W.api && W.api.setWeather(w)); },
     setWind: (speed, dir) => { const W = window.__sc3d; return !!(W && W.api && W.api.setWind(speed, dir)); },
     wind: () => { const W = window.__sc3d; return W && W.api ? W.api.wind() : { x: 0, z: 0, speed: 0, dir: 0 }; },
+    setOrigin: (x, z) => { const W = window.__sc3d; return !!(W && W.api && W.api.setOrigin(x, z)); },
+    tree: (species, seed, height) => { const W = window.__sc3d; return W && W.api ? W.api.tree(species, seed, height) : null; },
     setTime: h => { const W = window.__sc3d; return !!(W && W.api && W.api.setTime(h)); },
     get time() { const W = window.__sc3d; return W && W.api ? W.api.timeOfDay() : null; },
     setWaveHeight: h => { const W = window.__sc3d; if (W && W.api) W.api.setWaveHeight(h); },
