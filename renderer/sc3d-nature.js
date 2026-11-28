@@ -792,7 +792,7 @@ function makeVolClouds() {
   const uniforms = {
       uNoise: { value: cloudNoise3D() }, uTime: { value: 0 }, uCover: { value: 0.2 }, uBase: { value: 380 }, uTop: { value: 1000 }, uDens: { value: 1 },
       uSun: { value: new THREE.Vector3(0, 1, 0) }, uLight: { value: new THREE.Color(1, 1, 1) }, uAmbTop: { value: new THREE.Color(0.4, 0.5, 0.7) }, uAmbBot: { value: new THREE.Color(0.2, 0.22, 0.27) },
-      uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 72 }, uMaxD: { value: 16000 },
+      uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 80 }, uMaxD: { value: 16000 },
       uCol: { value: null }, uDst: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }
   };
   const march = new THREE.ShaderMaterial({
@@ -812,12 +812,12 @@ function makeVolClouds() {
         // (les valeurs du bruit vont de 0,5 à 0,84 : ramenées entre 0 et 1)
         float wm = clamp((texture(uNoise, vec3(q.xz / 2000.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0);
         wm = wm * 0.75 + clamp((texture(uNoise, vec3(q.xz / 900.0, 0.71)).r - 0.5) / 0.34, 0.0, 1.0) * 0.25;
-        float cl = smoothstep(1.0 - uCover, 1.0 - uCover + 0.22, wm);
+        float cl = smoothstep(1.0 - uCover, 1.0 - uCover + 0.35, wm);
         if (cl <= 0.0) return 0.0;
         float topF = mix(0.5, 1.0, cl * mix(wm, 1.0, uCover));
         float prof = smoothstep(0.0, 0.07, hf) * smoothstep(topF, topF * 0.55, hf);
         float n3 = clamp((texture(uNoise, q / 1500.0 + vec3(0.0, hf * 0.1, 0.0)).r - 0.5) / 0.34, 0.0, 1.0);
-        float d = cl * prof - (1.0 - n3) * 0.5 * (1.0 - hf * 0.3);
+        float d = cl * prof - (1.0 - n3) * (0.35 + 0.35 * (1.0 - cl)) * (1.0 - hf * 0.3);
         if (d <= 0.0) return 0.0;
         if (fine) d -= (1.0 - clamp((texture(uNoise, q / 320.0 + vec3(0.0, -uTime * 0.0006, 0.0)).g - 0.3) / 0.36, 0.0, 1.0)) * mix(0.4, 0.18, hf) * (1.0 - d);
         return clamp(d, 0.0, 1.0) * uDens;
@@ -840,7 +840,7 @@ function makeVolClouds() {
           float d = dens(p, true);
           // Entrée dans un nuage après un grand pas : on recule et on avance finement (pas de rayures)
           bool back = d > 0.002 && fineLeft <= 0.0 && dt > 30.0 && t > t0 + dt;
-          if (back) { t -= dt * 0.85; fineLeft = 6.0; dt = max(12.0, t * 0.014); }
+          if (back) { t -= dt * (0.6 + 0.35 * jit); fineLeft = 6.0; dt = max(10.0, t * 0.011); }
           else {
             if (d > 0.002) {
               // Lumière du soleil à travers le nuage (de plus en plus loin)
@@ -857,7 +857,7 @@ function makeVolClouds() {
               if (tD < 0.0 && T < 0.55) tD = t;
             }
             t += dt; fineLeft -= 1.0;
-            dt = d > 0.002 || fineLeft > 0.0 ? max(12.0, t * 0.014) : max(35.0, t * 0.05);
+            dt = (d > 0.002 || fineLeft > 0.0 ? max(10.0, t * 0.011) : max(35.0, t * 0.05)) * (0.7 + 0.6 * fract(jit + float(i) * 0.618034));
           }
           if (T < 0.015) break;
         }
