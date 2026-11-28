@@ -283,7 +283,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     wake += exp(-d * d / (w * w)) * (1.0 - age / 7.0);
   }
   foam = clamp(foam + min(1.0, wake) * (0.35 + 0.65 * streaks), 0.0, 1.0);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 0.97), foam);`)
+  diffuseColor.rgb = mix(diffuseColor.rgb * 0.45, vec3(0.93, 0.96, 0.97), foam);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
   roughnessFactor = clamp(roughnessFactor + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.14, 0.0, 1.0);`)
@@ -300,6 +300,11 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     float back = pow(clamp(dot(V, -uSunDir) + 0.15, 0.0, 1.0), 3.0);
     float thin = smoothstep(-0.1, 0.85, vCrest);
     totalEmissiveRadiance += uShallow * (back * thin * 1.4 + thin * 0.12) * uSunK * (1.0 - foam);
+    // Lumière qui entre dans l'eau, s'y diffuse et ressort : bleu-vert profond quand on regarde vers le bas, presque rien en rasant
+    vec3 wn2 = inverseTransformDirection(normal, viewMatrix);
+    float facing = clamp(dot(V, wn2), 0.0, 1.0);
+    vec3 diffus = mix(vec3(0.0, 0.075, 0.11), uShallow * 0.55, 0.35 + 0.4 * thin);
+    totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK) * (1.0 - foam);
   }`)
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
   #if defined( RE_IndirectSpecular )
@@ -602,7 +607,7 @@ function makeClouds() {
     fragmentShader: `uniform float uTime; uniform float uCover; uniform vec3 uSun; uniform vec3 uLight; uniform float uDark; varying vec3 vD;
       float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float n(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), u.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), u.x), u.y); }
-      float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * n(p); p = p * 2.02 + 3.1; a *= 0.5; } return v; }
+      float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 6; i++) { v += a * n(p); p = p * 2.02 + 3.1; a *= 0.5; } return v; }
       float cloud(vec2 p){ vec2 q = vec2(fbm(p * 0.7 + vec2(0.0, uTime * 0.01)), fbm(p * 0.7 + vec2(5.2, 1.3) - uTime * 0.008)); return fbm(p + 0.75 * q); }
       void main(){
         if (vD.y < -0.02) discard;
@@ -610,14 +615,16 @@ function makeClouds() {
         vec2 uv = vD.xz / (hgt + 0.18) * mix(0.75, 0.45, uCover) + vec2(uTime * 0.004, uTime * 0.0015);
         float c = cloud(uv);
         float lo = 1.0 - uCover * 0.8 - 0.1;
-        float dens = smoothstep(lo, lo + 0.3, c);
+        float dens = smoothstep(lo, lo + 0.3, c) * (0.8 + 0.2 * n(uv * 9.0 + uTime * 0.02));
         // Lumière : plus clair là où le nuage s'amincit vers le soleil (ombre propre), dessous plus sombre
         vec2 toSun = normalize(uSun.xz + vec2(1e-4)) * 0.06;
         float cs = cloud(uv + toSun);
         float shade = clamp(0.62 - (cs - c) * 4.5 + (1.0 - dens) * 0.35 - smoothstep(0.55, 0.95, c) * uCover * 0.35, 0.08, 1.0);
         float sunAng = max(dot(vD, normalize(uSun)), 0.0);
         float silver = pow(sunAng, 10.0) * (1.0 - dens) * 1.8 + pow(sunAng, 3.0) * 0.25;
-        vec3 col = mix(vec3(0.2, 0.22, 0.27) * (0.35 + 0.65 * uDark), uLight, shade) + uLight * silver;
+        // Ombre des nuages éclairée par le bleu du ciel (pas grise), dessous plus sombre quand le ciel est couvert
+        vec3 amb = mix(vec3(0.36, 0.44, 0.58), vec3(0.2, 0.22, 0.27), uCover) * (0.3 + 0.7 * uDark);
+        vec3 col = mix(amb, uLight, shade) + uLight * silver;
         // Voile d'altitude (cirrus) étiré
         float ci = smoothstep(0.58, 0.86, fbm(uv * vec2(0.25, 0.9) + vec2(uTime * 0.012, 0.0))) * 0.3 * (1.0 - uCover * 0.6);
         float a = clamp(dens + ci * (1.0 - dens), 0.0, 1.0);
@@ -671,7 +678,7 @@ export function applyNature(world, env) {
     world.moonGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(200,215,255,0.5)', 'rgba(200,215,255,0)'), transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
     world.moonGlow.scale.setScalar(380); world.moonGlow.name = '__moonGlow';
     world.sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture('rgba(255,244,225,0.9)', 'rgba(255,200,140,0)'), transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
-    world.sunGlow.scale.setScalar(520); world.sunGlow.name = '__sunGlow';
+    world.sunGlow.scale.setScalar(340); world.sunGlow.name = '__sunGlow';
     // Reflets d'objectif quand on regarde le soleil
     world.flare = new Lensflare();
     const ring = flareTexture(true), dot = flareTexture(false);
@@ -729,7 +736,7 @@ function updateSky(world) {
   const sunVis = THREE.MathUtils.smoothstep(sun.y, -0.03, 0.05) * (1 - W.clouds * 0.9);
   world.sunGlow.visible = sunVis > 0.01; world.flareAnchor.visible = sunVis > 0.2;
   world.sunGlow.position.copy(sun).multiplyScalar(1250);
-  world.sunGlow.material.opacity = sunVis * (0.55 + 0.45 * lowK);
+  world.sunGlow.material.opacity = sunVis * (0.35 + 0.5 * lowK);
   world.sunGlow.material.color.copy(warm);
   world.flareAnchor.position.copy(sun).multiplyScalar(1250);
   world.moon.visible = nat.moon !== false && moonDir.y > -0.05;
