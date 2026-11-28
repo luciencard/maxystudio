@@ -1,0 +1,9 @@
+{
+  "id": "nature",
+  "name": "Nature : terrains et forêts",
+  "version": "1.0.0",
+  "author": "MaxyStudio Team",
+  "description": "Génère un terrain réaliste (relief creusé par l'eau, plages, montagnes, île avec océan) et plante une forêt d'arbres réalistes qui bougent avec le vent : chênes, bouleaux, pins, sapins et palmiers, choisis selon l'altitude.",
+  "main": "plugin.js",
+  "icon": "tree"
+}

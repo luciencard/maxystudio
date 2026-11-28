@@ -146,6 +146,10 @@ declare namespace Maxy {
     /** Éclaboussure et ronds dans l'eau (force 0 à 3). */
     splash(x: number, y: number, z: number, strength?: number): boolean;
     setWeather(weather: 'clair' | 'nuageux' | 'pluie' | 'orage' | 'brouillard' | 'neige'): boolean;
+    /** Vent en m/s ; dir : degrés, direction vers laquelle il souffle (pluie, nuages, arbres, petites vagues). */
+    setWind(speed: number, dir?: number): boolean;
+    /** Vent du moment avec les rafales (m/s) : utile pour un avion. */
+    wind(): { x: number; z: number; speed: number; dir: number };
     /** Heure du jour (0 à 24) : soleil, lune, étoiles. */
     setTime(hour: number): boolean;
     readonly time: number | null;

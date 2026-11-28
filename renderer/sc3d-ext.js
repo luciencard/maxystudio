@@ -334,6 +334,8 @@
     terrainHeight: (x, z) => groundAt(+x, +z, null),
     splash: (x, y, z, s) => !!(W.world && core.splash(W.world, +x, +y, +z, s)),
     setWeather: w => !!(W.world && core.setWeather(W.world, String(w))),
+    setWind: (speed, dir) => !!(W.world && core.setWind(W.world, +speed, dir)),
+    wind: () => core.windAt(W.world),
     setTime: h => !!(W.world && core.setTime(W.world, +h)),
     timeOfDay: () => (W.world ? core.timeOfDay(W.world) : null),
     setWaveHeight: h => W.world && core.setWaveHeight(W.world, h),

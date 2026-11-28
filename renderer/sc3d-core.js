@@ -8,8 +8,8 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { applyNature, buildWater, defaultNature, defaultWater } from './sc3d-nature.js';
-export { updateNature, waterAt, splash, trail, spray, setWeather, setTime, timeOfDay, setWaveHeight, setWavesOn, WEATHER_NAMES, defaultNature, defaultWater } from './sc3d-nature.js';
+import { applyNature, buildWater, defaultNature, defaultWater, buildTree, defaultTree, terrainMaterial } from './sc3d-nature.js';
+export { updateNature, waterAt, splash, trail, spray, setWeather, setTime, timeOfDay, setWaveHeight, setWavesOn, WEATHER_NAMES, defaultNature, defaultWater, setWind, windAt, defaultTree, TREE_SPECIES } from './sc3d-nature.js';
 
 export { THREE };
 
@@ -48,6 +48,7 @@ export function defaultObject(kind, name, extra = {}) {
   if (kind === 'terrain') { o.terrain = defaultTerrain(); generateTerrain(o.terrain); }
   if (kind === 'particles') o.particles = particlePreset('feu');
   if (kind === 'water') o.water = defaultWater();
+  if (kind === 'tree') o.tree = defaultTree();
   return Object.assign(o, extra);
 }
 
@@ -157,8 +158,10 @@ export async function buildObject(def, resolveUrl, opts = {}) {
     obj = buildWater(def);
   } else if (def.kind === 'terrain') {
     if (!def.terrain) { def.terrain = defaultTerrain(); generateTerrain(def.terrain); }
-    obj = new THREE.Mesh(buildTerrainGeometry(def.terrain), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+    obj = new THREE.Mesh(buildTerrainGeometry(def.terrain), terrainMaterial());
     obj.castShadow = true; obj.receiveShadow = true;
+  } else if (def.kind === 'tree') {
+    obj = buildTree(def.tree || (def.tree = defaultTree()));
   } else if (def.kind === 'particles') {
     // Un préréglage seul ({ preset: 'feu' }, écrit par un assistant IA) est complété avec ses valeurs
     if (!def.particles || def.particles.rate == null) def.particles = { ...particlePreset(def.particles && def.particles.preset), ...(def.particles || {}) };
@@ -348,6 +351,7 @@ export function buildTerrainGeometry(t) {
   const res = terrainRes(t), size = +t.size || 60;
   const g = new THREE.PlaneGeometry(size, size, res, res).rotateX(-Math.PI / 2);
   g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3));
+  g.setAttribute('aMat', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3));
   refreshTerrainGeometry(g, t);
   return g;
 }
@@ -361,15 +365,19 @@ export function refreshTerrainGeometry(g, t) {
   const nrm = g.attributes.normal, c = t.colors || {}, lv = t.levels || {};
   _cs.set(c.sand || '#d9c58f'); _cg.set(c.grass || '#5b9a3e'); _cr.set(c.rock || '#857e72'); _cn.set(c.snow || '#f2f4f7');
   const sandL = lv.sand == null ? 0.4 : +lv.sand, snowL = lv.snow == null ? 12 : +lv.snow;
+  const mat = g.attributes.aMat;
   for (let k = 0; k < pos.count; k++) {
     const h = H[k], ny = nrm.getY(k);
-    _ca.copy(_cg).lerp(_cs, 1 - smooth(sandL - 0.2, sandL + 0.6, h));
-    _ca.lerp(_cr, smooth(0.86, 0.66, ny));
-    _ca.lerp(_cn, smooth(snowL - 1, snowL + 1, h) * (ny > 0.6 ? 1 : 0.35));
+    const ks = 1 - smooth(sandL - 0.2, sandL + 0.6, h), kr = smooth(0.86, 0.66, ny), kn = smooth(snowL - 1, snowL + 1, h) * (ny > 0.6 ? 1 : 0.35);
+    _ca.copy(_cg).lerp(_cs, ks);
+    _ca.lerp(_cr, kr);
+    _ca.lerp(_cn, kn);
+    if (mat) mat.setXYZ(k, ks * (1 - kr) * (1 - kn), kr * (1 - kn), kn);
     const n = 0.93 + hash2(k, 7, 3) * 0.14;
     col.setXYZ(k, _ca.r * n, _ca.g * n, _ca.b * n);
   }
   col.needsUpdate = true;
+  if (mat) mat.needsUpdate = true;
 }
 /** Hauteur exacte (sur les triangles) en coordonnées locales, ou null hors du terrain. */
 export function terrainHeightLocal(t, x, z) {

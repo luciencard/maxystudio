@@ -215,6 +215,8 @@ const Maxy = {
     waterHeight: (x, z, swellOnly = false) => { const W = window.__sc3d; return W && W.api ? W.api.waterHeight(x, z, swellOnly) : null; },
     splash: (x, y, z, strength = 1) => { const W = window.__sc3d; return !!(W && W.api && W.api.splash(x, y, z, strength)); },
     setWeather: w => { const W = window.__sc3d; return !!(W && W.api && W.api.setWeather(w)); },
+    setWind: (speed, dir) => { const W = window.__sc3d; return !!(W && W.api && W.api.setWind(speed, dir)); },
+    wind: () => { const W = window.__sc3d; return W && W.api ? W.api.wind() : { x: 0, z: 0, speed: 0, dir: 0 }; },
     setTime: h => { const W = window.__sc3d; return !!(W && W.api && W.api.setTime(h)); },
     get time() { const W = window.__sc3d; return W && W.api ? W.api.timeOfDay() : null; },
     setWaveHeight: h => { const W = window.__sc3d; if (W && W.api) W.api.setWaveHeight(h); },

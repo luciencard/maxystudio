@@ -206,9 +206,9 @@ async function createObject(kind, extra = {}, parent = null) {
   snapshot();
   let def;
   if (S.type === '3d') {
-    const label = { empty: 'Objet vide', light: 'Lumière', camera: 'Caméra', model: 'Modèle', terrain: 'Terrain', particles: 'Particules', water: 'Océan' }[kind] || core.SHAPE_NAMES[kind] || kind;
+    const label = { empty: 'Objet vide', light: 'Lumière', camera: 'Caméra', model: 'Modèle', terrain: 'Terrain', particles: 'Particules', water: 'Océan', tree: 'Arbre' }[kind] || core.SHAPE_NAMES[kind] || kind;
     const spawn = spawnPoint();
-    if (kind === 'plane' || kind === 'model') spawn[1] = 0;
+    if (kind === 'plane' || kind === 'model' || kind === 'tree') spawn[1] = 0;
     if (kind === 'terrain') { spawn[0] = 0; spawn[1] = 0; spawn[2] = 0; }
     def = core.defaultObject(kind, uniqueName(extra.name || label), Object.assign({ position: spawn }, extra));
     def.name = uniqueName(def.name);
@@ -321,7 +321,7 @@ function applyChange(target, path, value, how) {
 }
 
 // ---------------- Hiérarchie ----------------
-const OBJ_ICON = { water: 'globe', terrain: 'mountain', particles: 'sparkles', empty: 'empty', cube: 'box', sphere: 'sphere', cylinder: 'box', cone: 'box', capsule: 'box', plane: 'grid', torus: 'sphere', model: 'box', light: 'light', camera: 'camera', sprite: 'sprite' };
+const OBJ_ICON = { tree: 'tree', water: 'globe', terrain: 'mountain', particles: 'sparkles', empty: 'empty', cube: 'box', sphere: 'sphere', cylinder: 'box', cone: 'box', capsule: 'box', plane: 'grid', torus: 'sphere', model: 'box', light: 'light', camera: 'camera', sprite: 'sprite' };
 function renderHier() {
   if (uiEd) uiEd.render();
   const box = $('#hier');
@@ -404,6 +404,7 @@ function createItems(parent = null) {
     '-', { label: 'Caméra', ic: 'camera', fn: () => createObject('camera', { camera: { fov: 60, main: !S.scene.objects.some(o => o.kind === 'camera') } }, parent) },
     { label: 'Modèle 3D (depuis les assets)…', ic: 'box', fn: pickModel },
     '-', 'Monde', { label: 'Terrain', ic: 'mountain', fn: () => createObject('terrain', {}, parent) },
+    { label: 'Arbre (généré)', ic: 'tree', fn: () => createObject('tree', { tree: { ...core.defaultTree(), seed: 1 + Math.floor(Math.random() * 9999) } }, parent) },
     { label: 'Océan (vagues réalistes)', ic: 'globe', fn: () => createObject('water', { name: 'Océan', water: core.defaultWater() }, parent) },
     { label: 'Lac (eau calme)', ic: 'globe', fn: () => createObject('water', { name: 'Lac', water: { ...core.defaultWater(), size: 60, height: 0.12, length: 9, choppiness: 0.2, deep: '#14404a', shallow: '#2f7d6e', horizon: false } }, parent) },
     '-', 'Particules', ...Object.entries(core.PARTICLE_NAMES).map(([k, l]) => ({ label: l, ic: 'sparkles', fn: () => {
@@ -517,6 +518,13 @@ function renderObj3D(box, o) {
       ${lbl('Niveau du sable', 'terrain.levels.sand', 0.02)}${num('terrain.levels.sand', lv.sand ?? 0.4, 0.1)}
       ${lbl('Niveau de la neige', 'terrain.levels.snow', 0.05)}${num('terrain.levels.snow', lv.snow ?? 12, 0.5)}
       <div class="full in-note">Les objets avec la physique marchent sur le relief. Bloc : <code>(terrain height at x: (0) z: (0))</code>.</div>`);
+  }
+  if (o.kind === 'tree') {
+    const t = o.tree || core.defaultTree();
+    html += comp('tree', 'tree', 'Arbre', `${lbl('Espèce')}${selectF('tree.species', t.species, core.TREE_SPECIES)}
+      ${lbl('Graine', 'tree.seed', 0.2)}${num('tree.seed', t.seed, 1)}
+      ${lbl('Hauteur', 'tree.height', 0.05)}${num('tree.height', t.height, 0.5)}
+      <div class="full in-note">Chaque graine donne un autre arbre de la même espèce. Il bouge avec le vent du ciel réaliste. Plugin « Nature » : forêts entières et terrains.</div>`);
   }
   if (o.kind === 'water') {
     const w = o.water = Object.assign(core.defaultWater(), o.water || {});
@@ -632,7 +640,12 @@ function renderEnv(box) {
     ${lbl('Météo')}${selectF('nature.weather', n.weather, Object.entries(core.WEATHER_NAMES))}
     ${lbl('Orientation du soleil (°)')}${range('nature.azimuth', n.azimuth, 0, 360, 1)}
     ${lbl('Afficher')}<div class="in-row2">${check('nature.clouds', n.clouds !== false, 'Nuages')}${check('nature.stars', n.stars !== false, 'Étoiles')}${check('nature.moon', n.moon !== false, 'Lune')}</div>
-    <div class="full in-note">Jour/nuit qui avance : heures par minute de jeu (0 = l'heure reste fixe). L'orage fait des éclairs et de grosses vagues, la pluie et la neige tombent autour de la caméra. Blocs : <code>set time of day to (21) h</code>, <code>set weather to [orage v]</code>, <code>(time of day)</code>.</div>`);
+    ${lbl('Nuages en volume')}${check('nature.volumetric', n.volumetric !== false, 'Vrais nuages, traversables en avion')}
+    ${lbl('Base des nuages (m)', 'nature.cloudBase', 2)}${num('nature.cloudBase', n.cloudBase, 10)}
+    ${lbl('Vent (m/s)', 'nature.wind', 0.05)}${num('nature.wind', n.wind, 0.5)}
+    ${lbl('Direction du vent (°)')}${range('nature.windDir', n.windDir, 0, 360, 1)}
+    ${lbl('Phase de la lune')}${range('nature.moonPhase', n.moonPhase, 0, 1, 0.01)}
+    <div class="full in-note">Jour/nuit qui avance : heures par minute de jeu (0 = l'heure reste fixe). L'orage fait des éclairs et de grosses vagues, la pluie et la neige tombent autour de la caméra. Blocs : <code>set time of day to (21) h</code>, <code>set weather to [orage v]</code>, <code>(time of day)</code>. Le vent pousse la pluie, les nuages et les arbres et forme le clapot. Phase de la lune : 0 nouvelle, 0,25 premier quartier, 0,5 pleine.</div>`);
   html += comp('worldScript', 'fileCode', 'Script du monde', `${lbl('Fichier')}${selectF('worldScript', S.scene.worldScript || '', scriptOptions())}
     <div class="full in-row2"><button class="un-btn sm" data-act="openWorld"${S.scene.worldScript ? '' : ' disabled'}>${icon('edit', 12)}Ouvrir</button><button class="un-btn sm" data-act="newWorld">${icon('plus', 12)}Nouveau script</button></div>
     <div class="full in-note">Ce script n'appartient à aucun objet : idéal pour les variables partagées et les règles du jeu.</div>`);
