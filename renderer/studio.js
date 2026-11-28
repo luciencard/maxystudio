@@ -206,7 +206,7 @@ async function createObject(kind, extra = {}, parent = null) {
   snapshot();
   let def;
   if (S.type === '3d') {
-    const label = { empty: 'Objet vide', light: 'Lumière', camera: 'Caméra', model: 'Modèle', terrain: 'Terrain', particles: 'Particules' }[kind] || core.SHAPE_NAMES[kind] || kind;
+    const label = { empty: 'Objet vide', light: 'Lumière', camera: 'Caméra', model: 'Modèle', terrain: 'Terrain', particles: 'Particules', water: 'Océan' }[kind] || core.SHAPE_NAMES[kind] || kind;
     const spawn = spawnPoint();
     if (kind === 'plane' || kind === 'model') spawn[1] = 0;
     if (kind === 'terrain') { spawn[0] = 0; spawn[1] = 0; spawn[2] = 0; }
@@ -321,7 +321,7 @@ function applyChange(target, path, value, how) {
 }
 
 // ---------------- Hiérarchie ----------------
-const OBJ_ICON = { terrain: 'mountain', particles: 'sparkles', empty: 'empty', cube: 'box', sphere: 'sphere', cylinder: 'box', cone: 'box', capsule: 'box', plane: 'grid', torus: 'sphere', model: 'box', light: 'light', camera: 'camera', sprite: 'sprite' };
+const OBJ_ICON = { water: 'globe', terrain: 'mountain', particles: 'sparkles', empty: 'empty', cube: 'box', sphere: 'sphere', cylinder: 'box', cone: 'box', capsule: 'box', plane: 'grid', torus: 'sphere', model: 'box', light: 'light', camera: 'camera', sprite: 'sprite' };
 function renderHier() {
   if (uiEd) uiEd.render();
   const box = $('#hier');
@@ -404,6 +404,8 @@ function createItems(parent = null) {
     '-', { label: 'Caméra', ic: 'camera', fn: () => createObject('camera', { camera: { fov: 60, main: !S.scene.objects.some(o => o.kind === 'camera') } }, parent) },
     { label: 'Modèle 3D (depuis les assets)…', ic: 'box', fn: pickModel },
     '-', 'Monde', { label: 'Terrain', ic: 'mountain', fn: () => createObject('terrain', {}, parent) },
+    { label: 'Océan (vagues réalistes)', ic: 'globe', fn: () => createObject('water', { name: 'Océan', water: core.defaultWater() }, parent) },
+    { label: 'Lac (eau calme)', ic: 'globe', fn: () => createObject('water', { name: 'Lac', water: { ...core.defaultWater(), size: 60, height: 0.12, length: 9, choppiness: 0.2, deep: '#14404a', shallow: '#2f7d6e', horizon: false } }, parent) },
     '-', 'Particules', ...Object.entries(core.PARTICLE_NAMES).map(([k, l]) => ({ label: l, ic: 'sparkles', fn: () => {
       const extra = { name: l, particles: core.particlePreset(k) };
       if (k === 'pluie' || k === 'neige') { const p = spawnPoint(); p[1] = 10; extra.position = p; }
@@ -516,6 +518,28 @@ function renderObj3D(box, o) {
       ${lbl('Niveau de la neige', 'terrain.levels.snow', 0.05)}${num('terrain.levels.snow', lv.snow ?? 12, 0.5)}
       <div class="full in-note">Les objets avec la physique marchent sur le relief. Bloc : <code>(terrain height at x: (0) z: (0))</code>.</div>`);
   }
+  if (o.kind === 'water') {
+    const w = o.water = Object.assign(core.defaultWater(), o.water || {});
+    html += comp('water', 'globe', 'Eau', `${lbl('Taille (m)', 'water.size', 1)}${num('water.size', w.size, 10)}
+      ${lbl('Détail')}${selectF('water.detail', w.detail, [['bas', 'Bas'], ['moyen', 'Moyen'], ['eleve', 'Élevé']])}
+      <div class="full in-sub">Vagues</div>
+      ${lbl('Vagues')}${check('water.waves', w.waves !== false, 'Activées')}
+      ${lbl('Hauteur (m)', 'water.height', 0.02)}${num('water.height', w.height, 0.1)}
+      ${lbl('Longueur (m)', 'water.length', 0.2)}${num('water.length', w.length, 1)}
+      ${lbl('Vitesse')}${range('water.speed', w.speed, 0.1, 3, 0.05)}
+      ${lbl('Direction (°)')}${range('water.direction', w.direction, 0, 360, 1)}
+      ${lbl('Crêtes pointues')}${range('water.choppiness', w.choppiness, 0, 1, 0.01)}
+      <div class="full in-sub">Aspect</div>
+      ${lbl('Eau profonde')}${color('water.deep', w.deep)}${lbl('Crêtes')}${color('water.shallow', w.shallow)}
+      ${lbl('Opacité')}${range('water.opacity', w.opacity, 0.3, 1, 0.01)}
+      ${lbl('Écume')}${check('water.foam', w.foam !== false, 'Sur les crêtes')}
+      ${lbl('Horizon')}${check('water.horizon', w.horizon !== false, 'Mer jusqu\'au bout du monde')}
+      <div class="full in-sub">Physique</div>
+      ${lbl('Flottaison')}${check('water.floating', w.floating !== false, 'Les objets avec physique flottent')}
+      ${lbl('Éclaboussures')}${check('water.splashes', w.splashes !== false, 'Gouttes quand on tire ou qu\'on tombe')}
+      ${lbl('Surface réactive')}${check('water.reactive', w.reactive !== false, 'Ronds dans l\'eau aux impacts')}
+      <div class="full in-note">La météo (Environnement > Nature) grossit ou calme les vagues. Blocs : <code>(water height at x: (0) z: (0))</code>, <code>splash at x: (0) y: (0) z: (0) strength (1)</code>, <code>set wave height to (2)</code>, <code>turn waves [off v]</code>.</div>`);
+  }
   if (o.kind === 'particles') {
     const p = o.particles;
     html += comp('particles', 'sparkles', 'Particules', `${lbl('Préréglage')}${selectF('particles.preset', p.preset || '', [['', '(personnalisé)'], ...Object.entries(core.PARTICLE_NAMES)])}
@@ -600,12 +624,21 @@ function renderEnv(box) {
     ${lbl('Direction')}${v3('sun.direction', e.sun.direction, 0.02)}${lbl('Ombres')}${check('sun.shadows', e.sun.shadows !== false, 'Activées')}
     ${lbl('Brouillard')}${check('fog.enabled', e.fog.enabled, 'Activé')}${lbl('Couleur')}${color('fog.color', e.fog.color)}${lbl('Début', 'fog.near', 0.5)}${num('fog.near', e.fog.near, 1)}${lbl('Fin', 'fog.far', 0.5)}${num('fog.far', e.fog.far, 1)}
     ${lbl('Gravité', 'gravity', 0.05)}${num('gravity', e.gravity, 0.1)}`);
+  const n = e.nature = Object.assign(core.defaultNature(), e.nature || {});
+  html += comp('nature', 'sun', 'Nature', `${lbl('Ciel réaliste')}${check('nature.realistic', !!n.realistic, 'Soleil, lune, étoiles et nuages réels')}
+    ${lbl('Heure', 'nature.time', 0.02)}${range('nature.time', n.time, 0, 24, 0.1)}
+    ${lbl('Jour/nuit qui avance', 'nature.daySpeed', 0.05)}${num('nature.daySpeed', n.daySpeed, 0.5)}
+    ${lbl('Météo')}${selectF('nature.weather', n.weather, Object.entries(core.WEATHER_NAMES))}
+    ${lbl('Orientation du soleil (°)')}${range('nature.azimuth', n.azimuth, 0, 360, 1)}
+    ${lbl('Afficher')}<div class="in-row2">${check('nature.clouds', n.clouds !== false, 'Nuages')}${check('nature.stars', n.stars !== false, 'Étoiles')}${check('nature.moon', n.moon !== false, 'Lune')}</div>
+    <div class="full in-note">Jour/nuit qui avance : heures par minute de jeu (0 = l'heure reste fixe). L'orage fait des éclairs et de grosses vagues, la pluie et la neige tombent autour de la caméra. Blocs : <code>set time of day to (21) h</code>, <code>set weather to [orage v]</code>, <code>(time of day)</code>.</div>`);
   html += comp('worldScript', 'fileCode', 'Script du monde', `${lbl('Fichier')}${selectF('worldScript', S.scene.worldScript || '', scriptOptions())}
     <div class="full in-row2"><button class="un-btn sm" data-act="openWorld"${S.scene.worldScript ? '' : ' disabled'}>${icon('edit', 12)}Ouvrir</button><button class="un-btn sm" data-act="newWorld">${icon('plus', 12)}Nouveau script</button></div>
     <div class="full in-note">Ce script n'appartient à aucun objet : idéal pour les variables partagées et les règles du jeu.</div>`);
   html += projectComp();
   box.innerHTML = html;
   bindInsp(box, e, () => 'env', box.querySelector('[data-comp="env"]'));
+  bindInsp(box, e, () => 'env', box.querySelector('[data-comp="nature"]'));
   bindInsp(box.querySelector('[data-comp="worldScript"]'), S.scene, () => 'none');
   const act = (a, fn) => { const b = box.querySelector(`[data-act="${a}"]`); if (b) b.onclick = fn; };
   act('openWorld', () => openScript(S.scene.worldScript));

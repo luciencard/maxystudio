@@ -208,6 +208,15 @@ const Maxy = {
   },
   /** Jeu en ligne : salons en temps réel (discussion, multijoueur). */
   net,
+  /** Nature (projets 3D) : ciel réaliste, météo, heure, eau. */
+  nature: {
+    waterHeight: (x, z) => { const W = window.__sc3d; return W && W.api ? W.api.waterHeight(x, z) : null; },
+    splash: (x, y, z, strength = 1) => { const W = window.__sc3d; return !!(W && W.api && W.api.splash(x, y, z, strength)); },
+    setWeather: w => { const W = window.__sc3d; return !!(W && W.api && W.api.setWeather(w)); },
+    setTime: h => { const W = window.__sc3d; return !!(W && W.api && W.api.setTime(h)); },
+    get time() { const W = window.__sc3d; return W && W.api ? W.api.timeOfDay() : null; },
+    setWaveHeight: h => { const W = window.__sc3d; if (W && W.api) W.api.setWaveHeight(h); }
+  },
   goToScene(name) { const g = window.__maxyGoToScene; if (typeof g === 'function') setTimeout(() => g(String(name)), 0); },
   random(a = 0, b = 1) { return Number.isInteger(a) && Number.isInteger(b) ? a + Math.floor(Math.random() * (b - a + 1)) : a + Math.random() * (b - a); },
   wait(seconds) { return new Promise(r => setTimeout(r, Math.max(0, seconds) * 1000)); },

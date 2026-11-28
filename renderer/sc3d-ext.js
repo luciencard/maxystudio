@@ -221,6 +221,26 @@
       if (body) body.grounded = true;
     } else if (body && me.min.y - h < 0.03 && body.v.y <= 0) body.grounded = true;
   }
+  // Eau : poussée vers le haut selon la part de l'objet sous la surface, freinage dans l'eau,
+  // éclaboussure quand un objet y tombe vite.
+  function floatOnWater(obj, body, dt) {
+    const p = obj.getWorldPosition(new core.THREE.Vector3());
+    const hit = core.waterAt(W.world, p.x, p.z);
+    if (!hit) { obj.userData.inWater = false; return; }
+    const def = hit.water.userData.water.def;
+    const box = core.worldBox(obj);
+    if (box.isEmpty()) return;
+    const h = Math.max(0.2, box.max.y - box.min.y);
+    const sub = Math.max(0, Math.min(1, (hit.height - box.min.y) / h));
+    const wasIn = obj.userData.inWater;
+    obj.userData.inWater = sub > 0;
+    if (sub > 0 && !wasIn && body.v.y < -3) core.splash(W.world, p.x, hit.height, p.z, Math.min(3, -body.v.y / 6));
+    if (sub <= 0 || def.floating === false) return;
+    body.v.y += W.gravity * body.gravity * sub * 2.1 * dt;
+    const k = Math.max(0, 1 - 1.6 * sub * dt);
+    body.v.x *= k; body.v.y *= Math.max(0, 1 - 4.5 * sub * dt); body.v.z *= k;
+    if (sub > 0.15) body.grounded = true;
+  }
   function simulate(dt) {
     boxes.clear();
     const THREE = core.THREE;
@@ -231,9 +251,11 @@
       const blocked = moveWithCollision(obj, new THREE.Vector3().copy(body.v).multiplyScalar(dt), body);
       for (const ax of ['x', 'y', 'z']) if (blocked[ax]) body.v[ax] = -body.v[ax] * body.bounce;
       boxes.delete(obj);
+      floatOnWater(obj, body, dt);
     }
     for (const m of W.mixers.values()) m.mixer.update(dt);
     core.updateEffects(W.world.scene, dt, false);
+    core.updateNature(W.world, dt, { camera: W.camera, renderer: W.renderer, playing: true });
     for (const o of W.objects.values()) {
       if (o.userData.def.temp && o.userData.fx && o.userData.fx.done) {
         o.parent && o.parent.remove(o);
@@ -307,7 +329,13 @@
     touching: (o, name) => touching(o, name),
     physics: (o, on) => { if (!on) W.bodies.delete(o); else if (!W.bodies.has(o)) W.bodies.set(o, { v: new core.THREE.Vector3(), grounded: false, gravity: 1, bounce: 0 }); },
     playAnim: (o, name, once) => playAnim(o, name, once),
-    remove: o => { o.parent && o.parent.remove(o); W.objects.delete(o.userData.id); W.bodies.delete(o); W.mixers.delete(o); }
+    remove: o => { o.parent && o.parent.remove(o); W.objects.delete(o.userData.id); W.bodies.delete(o); W.mixers.delete(o); },
+    waterHeight: (x, z) => { const r = W.world && core.waterAt(W.world, +x, +z); return r ? r.height : null; },
+    splash: (x, y, z, s) => !!(W.world && core.splash(W.world, +x, +y, +z, s)),
+    setWeather: w => !!(W.world && core.setWeather(W.world, String(w))),
+    setTime: h => !!(W.world && core.setTime(W.world, +h)),
+    timeOfDay: () => (W.world ? core.timeOfDay(W.world) : null),
+    setWaveHeight: h => W.world && core.setWaveHeight(W.world, h)
   };
 
   // ---------- Outils pour les blocs ----------
@@ -447,6 +475,13 @@
           cmd('createEffect', 'create effect [EFFECT] named [NAME] at x: [X] y: [Y] z: [Z]', { EFFECT: { type: Scratch.ArgumentType.STRING, menu: 'effects', defaultValue: 'explosion' }, NAME: S('Effet'), ...XYZ(0, 1, 0) }),
           rep('terrainHeight', 'terrain height at x: [X] z: [Z]', { X: N(0), Z: N(0) }),
           cmd('sky', 'set sky colors top [TOP] bottom [BOTTOM]', { TOP: S('#5d9fe8'), BOTTOM: S('#dcecfb') }),
+          cmd('setTimeOfDay', 'set time of day to [H] h', { H: N(18) }),
+          rep('timeOfDay', 'time of day'),
+          cmd('setWeather', 'set weather to [W]', { W: { type: Scratch.ArgumentType.STRING, menu: 'weather', defaultValue: 'pluie' } }),
+          rep('waterHeight', 'water height at x: [X] z: [Z]', { X: N(0), Z: N(0) }),
+          cmd('splash', 'splash at x: [X] y: [Y] z: [Z] strength [S]', { X: N(0), Y: N(0), Z: N(0), S: N(1) }),
+          cmd('setWaveHeight', 'set wave height to [H]', { H: N(1.2) }),
+          cmd('setWaves', 'turn waves [ONOFF]', { ONOFF: { type: Scratch.ArgumentType.STRING, menu: 'onoff', defaultValue: 'on' } }),
           cmd('fog', 'set fog from [NEAR] to [FAR]', { NEAR: N(20), FAR: N(90) }),
           cmd('fogOff', 'remove fog'),
           cmd('sun', 'set sun brightness to [B]', { B: N(1.6) }),
@@ -462,6 +497,7 @@
           props: { acceptReporters: false, items: ['x position', 'y position', 'z position', 'x rotation', 'y rotation', 'z rotation', 'x scale', 'y scale', 'z scale'] },
           shapes: { acceptReporters: false, items: ['cube', 'sphere', 'cylinder', 'cone', 'capsule', 'plane', 'torus'] },
           onoff: { acceptReporters: false, items: ['on', 'off'] },
+          weather: { acceptReporters: true, items: ['clair', 'nuageux', 'pluie', 'orage', 'brouillard', 'neige'] },
           axes: { acceptReporters: false, items: ['horizontal', 'vertical'] },
           axes3: { acceptReporters: false, items: ['x', 'y', 'z'] },
           xy: { acceptReporters: false, items: ['x', 'y'] },
@@ -598,6 +634,13 @@
         return addObject(def);
       });
     }
+    setTimeOfDay(a) { return W.ready.then(() => { if (W.world && !core.setTime(W.world, num(a.H))) print('L\'heure du jour demande le ciel réaliste : Environnement > Nature > Ciel réaliste.', 'warn'); }); }
+    timeOfDay() { return W.world && core.timeOfDay(W.world) != null ? Math.round(core.timeOfDay(W.world) * 100) / 100 : 12; }
+    setWeather(a) { return W.ready.then(() => { if (W.world && !core.setWeather(W.world, Cast.toString(a.W).toLowerCase())) print('Météo : choisis clair, nuageux, pluie, orage, brouillard ou neige (ciel réaliste activé).', 'warn'); }); }
+    waterHeight(a) { if (!W.world) return 0; const r = core.waterAt(W.world, num(a.X), num(a.Z)); return r ? Math.round(r.height * 1000) / 1000 : 0; }
+    splash(a) { return W.ready.then(() => { if (W.world) core.splash(W.world, num(a.X), num(a.Y), num(a.Z), num(a.S)); }); }
+    setWaveHeight(a) { return W.ready.then(() => { if (W.world) core.setWaveHeight(W.world, num(a.H)); }); }
+    setWaves(a) { return W.ready.then(() => { if (W.world) core.setWavesOn(W.world, a.ONOFF !== 'off'); }); }
     terrainHeight(a) {
       const calc = () => { const h = groundAt(num(a.X), num(a.Z), null); return h == null ? 0 : Math.round(h * 1000) / 1000; };
       return W.world ? calc() : W.ready.then(calc);

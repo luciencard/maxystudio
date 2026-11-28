@@ -8,6 +8,8 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { applyNature, buildWater, defaultNature, defaultWater } from './sc3d-nature.js';
+export { updateNature, waterAt, splash, setWeather, setTime, timeOfDay, setWaveHeight, setWavesOn, WEATHER_NAMES, defaultNature, defaultWater } from './sc3d-nature.js';
 
 export { THREE };
 
@@ -27,14 +29,15 @@ export function defaultEnvironment() {
     skyTop: '#5d9fe8', skyBottom: '#dcecfb', ambient: 0.55,
     sun: { color: '#fff6e5', intensity: 1.6, direction: [-0.6, -1, -0.4], shadows: true },
     fog: { enabled: false, color: '#dcecfb', near: 40, far: 160 },
-    gravity: 9.81
+    gravity: 9.81,
+    nature: defaultNature()
   };
 }
 
 export function defaultObject(kind, name, extra = {}) {
   const o = {
     id: newId(), name: name || kind, kind, parent: null, active: true,
-    position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], script: '', collider: !['light', 'camera', 'empty', 'particles'].includes(kind),
+    position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], script: '', collider: !['light', 'camera', 'empty', 'particles', 'water'].includes(kind),
     rigidbody: { enabled: false, gravity: 1, bounce: 0 }
   };
   if (SHAPES.includes(kind)) o.mesh = { color: '#c9ccd4', texture: '', opacity: 1, metalness: 0, roughness: 0.75, castShadow: true, receiveShadow: true };
@@ -44,6 +47,7 @@ export function defaultObject(kind, name, extra = {}) {
   if (kind === 'plane') o.scale = [10, 1, 10];
   if (kind === 'terrain') { o.terrain = defaultTerrain(); generateTerrain(o.terrain); }
   if (kind === 'particles') o.particles = particlePreset('feu');
+  if (kind === 'water') o.water = defaultWater();
   return Object.assign(o, extra);
 }
 
@@ -149,6 +153,8 @@ export async function buildObject(def, resolveUrl, opts = {}) {
     else if (l.type === 'directional') { obj = new THREE.DirectionalLight(color, +l.intensity || 1); obj.target.position.set(0, -1, 0); obj.add(obj.target); }
     else obj = new THREE.PointLight(color, +l.intensity || 2, +l.range || 12);
     obj.castShadow = !!l.shadows;
+  } else if (def.kind === 'water') {
+    obj = buildWater(def);
   } else if (def.kind === 'terrain') {
     if (!def.terrain) { def.terrain = defaultTerrain(); generateTerrain(def.terrain); }
     obj = new THREE.Mesh(buildTerrainGeometry(def.terrain), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
@@ -211,6 +217,8 @@ export function applyEnvironment(world, env) {
   world.sun.castShadow = env.sun.shadows !== false;
   scene.fog = env.fog && env.fog.enabled ? new THREE.Fog(env.fog.color, +env.fog.near, +env.fog.far) : null;
   world.env = env;
+  // Nature réaliste (ciel physique, jour/nuit, météo) : remplace le ciel en dégradé quand elle est activée
+  applyNature(world, env);
 }
 
 // Construit toute la scène. Retourne { scene, byId: Map(id -> Object3D), env }.
