@@ -28,7 +28,7 @@ export function defaultWater() {
 
 // ---------------------------------------------------------------- Vagues (mêmes calculs sur le processeur et la carte graphique)
 // Houle : 8 grandes vagues (longueur relative, direction, part de la hauteur).
-const WAVE_SHAPE = [[1, 0, 0.44], [0.74, 17, 0.24], [0.56, -23, 0.16], [0.41, 39, 0.1], [0.3, -51, 0.068], [0.22, 71, 0.046], [0.16, -9, 0.031], [0.115, 31, 0.021]];
+const WAVE_SHAPE = [[1, 0, 0.3], [0.79, 23, 0.21], [0.61, -31, 0.17], [0.47, 47, 0.12], [0.36, -58, 0.09], [0.27, 79, 0.06], [0.2, -14, 0.035], [0.14, 113, 0.025]];
 // Clapot : 12 petites vagues en vrai relief (longueur en mètres, direction autour du vent).
 const CHOP_SHAPE = [[6.1, 12], [4.7, -34], [3.6, 47], [2.8, -8], [2.15, 63], [1.65, -55], [1.27, 26], [0.98, -71], [0.76, 39], [0.59, -19], [0.46, 81], [0.36, -44]];
 const NW = WAVE_SHAPE.length + CHOP_SHAPE.length;
@@ -260,14 +260,17 @@ vec2 mxRain(vec2 p, float t) {
 // et sa pente est rendue au reflet sous forme de flou (mxLost).
 float mxLost;
 vec2 mxDetail(vec2 p, float t, float vd, float fp) {
-  float ka = 1.0 - smoothstep(0.05, 0.22, fp), kb = 1.0 - smoothstep(0.14, 0.6, fp), kc = 1.0 - smoothstep(0.012, 0.05, fp);
+  float ka = 1.0 - smoothstep(0.6, 2.5, fp), kb = 1.0 - smoothstep(1.5, 6.0, fp), kc = 1.0 - smoothstep(0.15, 0.6, fp);
   vec2 a = texture2D(uDetail, p / 9.0 + uDetO.xy + vec2(t * 0.021, t * 0.013)).rg - 0.5;
   vec2 q = mat2(0.8, -0.6, 0.6, 0.8) * p;
   vec2 b = texture2D(uDetail, q / 23.0 + uDetO2 - vec2(t * 0.011, -t * 0.017)).rg - 0.5;
   vec2 c = texture2D(uDetail, p.yx / 2.7 + uDetO.zw + vec2(-t * 0.05, t * 0.03)).rg - 0.5;
-  float wb = 0.7 * smoothstep(6.0, 60.0, vd), wc = 0.45 * (1.0 - smoothstep(3.0, 22.0, vd));
+  float wb = 0.75 * smoothstep(6.0, 60.0, vd), wc = 0.45 * (1.0 - smoothstep(3.0, 22.0, vd));
   mxLost = 0.55 * (1.0 - ka) + wb * (1.0 - kb) + wc * (1.0 - kc);
-  return a * 0.55 * ka + b * wb * kb + c.yx * wc * kc;
+  // grande échelle (60 m) : la mer garde son grain jusqu'à l'horizon
+  vec2 e = texture2D(uDetail, q.yx / 61.0 + uDetO.zw * 0.044 + vec2(t * 0.006, -t * 0.004)).rg - 0.5;
+  float we = 0.6 * smoothstep(30.0, 300.0, vd);
+  return a * 0.55 * ka + b * wb * kb + c.yx * wc * kc + e * we;
 }
 // Profondeur sous la surface (fond = premier terrain de la scène) : grande si pas de terrain
 float mxDepth(vec3 w) {
@@ -292,7 +295,8 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   diffuseColor.a *= mix(1.0, 0.35, pow(shallow, 1.5));
   // Crêtes plus claires (la lumière traverse l'eau)
   float crest = smoothstep(0.15, 0.95, vCrest);
-  diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, crest * 0.5);
+  float near = 1.0 - smoothstep(60.0, 450.0, length(vViewPosition));
+  diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, crest * 0.22 * near);
   // Écume : là où les vagues se resserrent et déferlent (mesure de la compression de la surface), en filaments
   vec2 fp = vWorldWater.xz;
   float px = length(fwidth(fp));
@@ -322,7 +326,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
   // nappes de calme (vent plus faible par endroits) : bandes plus lisses qui reflètent mieux le ciel
   float slick = smoothstep(0.55, 0.8, mxNoise(wq / 140.0 + vec2(uTime * 0.004, 0.0)) * 0.7 + mxNoise(fp / 47.0) * 0.3);
-  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.45) + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.14, 0.0, 1.0);`)
+  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.45) + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.26, 0.0, 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition), fpx = length(fwidth(vWorldWater.xz));
@@ -341,11 +345,11 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     vec3 V = normalize(cameraPosition - vWorldWater);
     float back = pow(clamp(dot(V, -uSunDir) + 0.15, 0.0, 1.0), 3.0);
     float thin = smoothstep(-0.1, 0.85, vCrest);
-    totalEmissiveRadiance += uShallow * (back * thin * 1.4 + thin * 0.12) * uSunK * (1.0 - foam);
+    totalEmissiveRadiance += uShallow * (back * thin * 0.7 + thin * 0.06) * uSunK * (1.0 - foam) * (0.25 + 0.75 * near);
     // Lumière qui entre dans l'eau, s'y diffuse et ressort : bleu-vert profond quand on regarde vers le bas, presque rien en rasant
     vec3 wn2 = inverseTransformDirection(normal, viewMatrix);
     float facing = clamp(dot(V, wn2), 0.0, 1.0);
-    vec3 diffus = mix(vec3(0.0, 0.075, 0.11), uShallow * 0.55, 0.35 + 0.4 * thin);
+    vec3 diffus = mix(vec3(0.004, 0.045, 0.13), uShallow * 0.4, 0.2 + 0.35 * thin);
     totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK) * (1.0 - foam);
   }`)
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
@@ -354,14 +358,14 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     // Reflet réel (ciel, nuages, soleil couchant, objets), déformé par les vagues
     vec3 wn = inverseTransformDirection(normal, viewMatrix);
     vec4 rc = uReflMat * vec4(vWorldWater.x, uLevel, vWorldWater.z, 1.0);
-    vec2 ruv = rc.xy / rc.w + clamp(wn.xz, -0.5, 0.5) * 0.09;
+    vec2 ruv = rc.xy / rc.w + clamp(wn.xz, -0.5, 0.5) * 0.09 * (1.0 - 0.75 * smoothstep(40.0, 500.0, length(vViewPosition)));
     float edge = smoothstep(0.0, 0.05, ruv.x) * smoothstep(1.0, 0.95, ruv.x) * smoothstep(0.0, 0.05, ruv.y) * smoothstep(1.0, 0.95, ruv.y);
     vec3 rcol = texture2D(uRefl, clamp(ruv, 0.002, 0.998)).rgb;
     radiance = mix(radiance, rcol, edge * (1.0 - smoothstep(0.12, 0.45, material.roughness)));
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-7';
+  mat.customProgramCacheKey = () => 'maxy-water-9';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -815,7 +819,7 @@ function makeVolClouds() {
   const uniforms = {
       uNoise: { value: cloudNoise3D() }, uTime: { value: 0 }, uCover: { value: 0.2 }, uBase: { value: 380 }, uTop: { value: 1000 }, uDens: { value: 1 },
       uSun: { value: new THREE.Vector3(0, 1, 0) }, uLight: { value: new THREE.Color(1, 1, 1) }, uAmbTop: { value: new THREE.Color(0.4, 0.5, 0.7) }, uAmbBot: { value: new THREE.Color(0.2, 0.22, 0.27) },
-      uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 80 }, uMaxD: { value: 16000 },
+      uHaze: { value: new THREE.Color(0.7, 0.78, 0.86) }, uWind: { value: new THREE.Vector2(3, 2) }, uSteps: { value: 110 }, uMaxD: { value: 16000 },
       uCol: { value: null }, uDst: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uOrigin: { value: new THREE.Vector3() }
   };
   const march = new THREE.ShaderMaterial({
@@ -834,13 +838,14 @@ function makeVolClouds() {
         vec3 q = p + uOrigin + vec3(uWind.x, 0.0, uWind.y) * uTime;
         // Carte des nuages vue du ciel (2D) : où il y a un nuage et sa hauteur ; le bruit 3D sculpte ensuite les bosses
         // (les valeurs du bruit vont de 0,5 à 0,84 : ramenées entre 0 et 1)
-        float wm = clamp((texture(uNoise, vec3(q.xz / 2000.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0);
+        float wm = clamp((texture(uNoise, vec3(q.xz / 2500.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0);
         wm = wm * 0.75 + clamp((texture(uNoise, vec3(q.xz / 900.0, 0.71)).r - 0.5) / 0.34, 0.0, 1.0) * 0.25;
         float cl = smoothstep(1.0 - uCover, 1.0 - uCover + 0.35, wm);
         if (cl <= 0.0) return 0.0;
-        float topF = mix(0.5, 1.0, cl * mix(wm, 1.0, uCover));
-        float prof = smoothstep(0.0, 0.07, hf) * smoothstep(topF, topF * 0.55, hf);
-        float n3 = clamp((texture(uNoise, q / 1500.0 + vec3(0.0, hf * 0.1, 0.0)).r - 0.5) / 0.34, 0.0, 1.0);
+        // cumulus : dessous plat, sommet en dôme (plus haut au centre du nuage qu'au bord), plus large que haut
+        float topF = mix(0.12, 1.0, pow(cl, 1.5) * mix(0.55 + 0.45 * wm, 1.0, uCover * uCover));
+        float prof = smoothstep(0.0, 0.05, hf) * (1.0 - smoothstep(topF * 0.4, topF, hf));
+        float n3 = clamp((texture(uNoise, q / 900.0 + vec3(0.0, hf * 0.1, 0.0)).r - 0.5) / 0.34, 0.0, 1.0);
         float d = cl * prof - (1.0 - n3) * (0.35 + 0.35 * (1.0 - cl)) * (1.0 - hf * 0.3);
         if (d <= 0.0) return 0.0;
         if (fine) { float e1 = 1.0 - clamp((texture(uNoise, q / 320.0 + vec3(0.0, -uTime * 0.0006, 0.0)).g - 0.3) / 0.36, 0.0, 1.0), e2 = 1.0 - clamp((texture(uNoise, q / 95.0).g - 0.3) / 0.36, 0.0, 1.0);
@@ -859,7 +864,7 @@ function makeVolClouds() {
         float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float t = t0, T = 1.0, tD = -1.0, fineLeft = 0.0; vec3 L = vec3(0.0);
         float dt = max(12.0, t0 * 0.012); t += dt * jit;
-        for (int i = 0; i < 96; i++) {
+        for (int i = 0; i < 128; i++) {
           if (float(i) >= uSteps || t > t1) break;
           vec3 p = ro + rd * t;
           gFar = 1.0 - smoothstep(1500.0, 6000.0, t);   // au loin, pas de détail plus fin qu'un pixel (pas de grain)
@@ -904,7 +909,7 @@ function makeVolClouds() {
     vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
     fragmentShader: `uniform sampler2D uCol; uniform sampler2D uDst; uniform vec2 uRes; uniform mat4 projectionMatrix; varying vec3 vW;
       void main(){
-        vec2 uv = gl_FragCoord.xy / uRes, o = 0.5 / max(uRes * 0.5, vec2(1.0));
+        vec2 uv = gl_FragCoord.xy / uRes, o = 0.6 / max(uRes, vec2(1.0));
         vec4 c = texture2D(uCol, uv) * 0.4 + (texture2D(uCol, uv + vec2(o.x, o.y)) + texture2D(uCol, uv + vec2(-o.x, o.y)) + texture2D(uCol, uv + vec2(o.x, -o.y)) + texture2D(uCol, uv + vec2(-o.x, -o.y))) * 0.15;
         if (c.a < 0.004) discard;
         float dist = texture2D(uDst, uv).r;
@@ -926,7 +931,7 @@ function makeVolClouds() {
   m.onBeforeRender = (renderer, scene, camera) => {
     const cur = renderer.getRenderTarget();
     if (cur) size.set(cur.width, cur.height); else renderer.getDrawingBufferSize(size);
-    const key = cur ? 'rt' : 'screen', w = Math.max(32, Math.ceil(size.x / 2)), h = Math.max(32, Math.ceil(size.y / 2));
+    const key = cur ? 'rt' : 'screen', k = cur ? 2 : 1, w = Math.max(32, Math.ceil(size.x / k)), h = Math.max(32, Math.ceil(size.y / k));   // pleine résolution à l'écran (carte graphique dédiée)
     let rt = rts[key];
     if (!rt) rt = rts[key] = new THREE.WebGLRenderTarget(w, h, { count: 2, type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
     else if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
@@ -1075,7 +1080,7 @@ function updateSky(world) {
   const volOn = nat.clouds !== false && nat.volumetric !== false;
   world.vol.visible = volOn; cu.uVol.value = volOn ? 1 : 0;
   const vu = world.vol.material.uniforms, base = (+nat.cloudBase || 380) * (1 - 0.3 * Math.max(0, W.clouds - 0.6) / 0.4);
-  vu.uCover.value = Math.min(0.97, 0.22 + W.clouds * 0.66); vu.uBase.value = base; vu.uTop.value = base + 450 + 650 * W.clouds;
+  vu.uCover.value = Math.min(0.97, 0.22 + W.clouds * 0.66); vu.uBase.value = base; vu.uTop.value = base + 300 + 560 * W.clouds;
   vu.uDens.value = 0.8 + 0.9 * W.clouds; vu.uSun.value.copy(dayK > 0.02 ? sun : moonDir);
   vu.uLight.value.copy(cu.uLight.value).multiplyScalar(dayK > 0.02 ? 1 : 0.35);
   vu.uAmbTop.value.set(0.42, 0.54, 0.76).lerp(new THREE.Color(0.36, 0.39, 0.44), W.clouds).multiplyScalar((0.04 + 0.96 * dayK) * (0.45 + 0.55 * W.light) + N.flash * 1.5);

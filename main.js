@@ -9,6 +9,10 @@
 // Un projet entier peut aussi être échangé en un seul fichier .maxycode (archive zip ; .scratchcode avant la 2.1).
 
 const { app, BrowserWindow, ipcMain, dialog, protocol, shell, Menu, safeStorage, nativeImage } = require('electron');
+
+// Carte graphique puissante : sur les PC à deux cartes (NVIDIA RTX, AMD), on demande la carte dédiée plutôt que celle du processeur
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;

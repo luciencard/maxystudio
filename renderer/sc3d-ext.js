@@ -72,7 +72,7 @@
     const box = stageBox();
     if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
     box.appendChild(W.canvas);
-    W.renderer = new THREE.WebGLRenderer({ canvas: W.canvas, antialias: true });
+    W.renderer = new THREE.WebGLRenderer({ canvas: W.canvas, antialias: true, powerPreference: 'high-performance' });
     W.renderer.shadowMap.enabled = true;
     W.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     W.renderer.outputColorSpace = THREE.SRGBColorSpace;

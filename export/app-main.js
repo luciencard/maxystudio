@@ -2,6 +2,10 @@
 // Sert les fichiers du jeu sur 127.0.0.1 (le moteur a besoin d'un vrai serveur web) et ouvre une fenêtre.
 'use strict';
 const { app, BrowserWindow, Menu, shell } = require('electron');
+
+// Carte graphique puissante : sur les PC à deux cartes (NVIDIA RTX, AMD), on demande la carte dédiée plutôt que celle du processeur
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
