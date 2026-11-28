@@ -1950,9 +1950,20 @@ const settleEngine = sc => engineSettled || (engineSettled = (async () => {
   while (!sc.vm.runtime.targets.length && Date.now() - t0 < 15000) await new Promise(r => setTimeout(r, 100));
   await new Promise(r => setTimeout(r, 1200));
 })());
-frame.addEventListener('load', async () => {
+// La page du moteur peut avoir fini de charger AVANT que ce script s'exécute (gros démarrage, ordinateur rapide) :
+// on la prépare tout de suite dans ce cas, et à chaque chargement sinon. Sans ce style, toute l'interface
+// de l'éditeur web s'afficherait dans la vue Jeu.
+let engineFramePrepared = null;
+function prepEngineFrame() {
   const doc = frame.contentDocument;
-  const st = doc.createElement('style'); st.textContent = ENGINE_CSS; doc.head.appendChild(st);
+  if (!doc || !doc.head || engineFramePrepared === doc) return;
+  engineFramePrepared = doc;
+  onEngineFrameLoad(doc);
+}
+frame.addEventListener('load', prepEngineFrame);
+if (frame.contentDocument && frame.contentDocument.readyState === 'complete' && frame.contentWindow.location.href !== 'about:blank') prepEngineFrame();
+async function onEngineFrameLoad(doc) {
+  const st = doc.createElement('style'); st.id = 'maxy-engine-css'; st.textContent = ENGINE_CSS; doc.head.appendChild(st);
   // Les flèches et la barre d'espace servent au jeu : elles ne doivent pas faire défiler la page du moteur
   doc.addEventListener('keydown', e => {
     if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !e.target.isContentEditable) e.preventDefault();
@@ -1966,7 +1977,7 @@ frame.addEventListener('load', async () => {
     sc.vm.runtime.on('SC_PRINT', m => log(m.level === 'error' ? 'error' : 'log', m.text, { who: m.who }));
     log('log', 'Moteur de jeu prêt.');
   } catch (e) { $('#engineLoading').textContent = cleanErr(e); log('error', cleanErr(e)); }
-});
+}
 const EXT3D = new URL('sc3d-ext.js', location.href).href;
 const EXTUI = new URL('scui-ext.js', location.href).href;
 async function readScript(rel) {
