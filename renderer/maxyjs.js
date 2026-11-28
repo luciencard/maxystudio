@@ -208,9 +208,11 @@ const Maxy = {
   },
   /** Jeu en ligne : salons en temps réel (discussion, multijoueur). */
   net,
+  /** Hauteur du sol des terrains au point (x, z) du monde, ou null s'il n'y a pas de terrain dessous (projets 3D). */
+  terrainHeight(x, z) { const W = window.__sc3d; return W && W.api && W.api.terrainHeight ? W.api.terrainHeight(x, z) : null; },
   /** Nature (projets 3D) : ciel réaliste, météo, heure, eau. */
   nature: {
-    waterHeight: (x, z) => { const W = window.__sc3d; return W && W.api ? W.api.waterHeight(x, z) : null; },
+    waterHeight: (x, z, swellOnly = false) => { const W = window.__sc3d; return W && W.api ? W.api.waterHeight(x, z, swellOnly) : null; },
     splash: (x, y, z, strength = 1) => { const W = window.__sc3d; return !!(W && W.api && W.api.splash(x, y, z, strength)); },
     setWeather: w => { const W = window.__sc3d; return !!(W && W.api && W.api.setWeather(w)); },
     setTime: h => { const W = window.__sc3d; return !!(W && W.api && W.api.setTime(h)); },

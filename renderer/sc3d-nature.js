@@ -22,29 +22,45 @@ export function defaultNature() {
 export function defaultWater() {
   return {
     size: 300, detail: 'moyen', waves: true, height: 1.2, length: 36, speed: 1, direction: 0, choppiness: 0.55,
-    deep: '#06324f', shallow: '#1b8a8f', foam: true, opacity: 0.95, floating: true, splashes: true, reactive: true, horizon: true
+    deep: '#06324f', shallow: '#1b8a8f', foam: true, opacity: 0.95, floating: true, splashes: true, reactive: true, horizon: true, reflections: true
   };
 }
-const SEGMENTS = { bas: 128, moyen: 224, eleve: 320 };
 
 // ---------------------------------------------------------------- Vagues (mêmes calculs sur le processeur et la carte graphique)
+// Houle : 8 grandes vagues (longueur relative, direction, part de la hauteur).
 const WAVE_SHAPE = [[1, 0, 0.44], [0.74, 17, 0.24], [0.56, -23, 0.16], [0.41, 39, 0.1], [0.3, -51, 0.068], [0.22, 71, 0.046], [0.16, -9, 0.031], [0.115, 31, 0.021]];
-const NW = WAVE_SHAPE.length;
-/** Les vagues d'un plan d'eau : direction, nombre d'onde, amplitude, raideur, vitesse. */
+// Clapot : 12 petites vagues en vrai relief (longueur en mètres, direction autour du vent).
+const CHOP_SHAPE = [[6.1, 12], [4.7, -34], [3.6, 47], [2.8, -8], [2.15, 63], [1.65, -55], [1.27, 26], [0.98, -71], [0.76, 39], [0.59, -19], [0.46, 81], [0.36, -44]];
+const NW = WAVE_SHAPE.length + CHOP_SHAPE.length;
+const PHASE = Array.from({ length: NW }, (_, i) => (((Math.sin(i * 12.9898 + 1) * 43758.5453) % 1) + 1) % 1 * Math.PI * 2);
+/** État de la mer (0 = plate, 1 = normale, 2 = forte) : règle la pente des petites vagues. */
+function seaState(w, weatherFactor) {
+  const H = Math.max(0, +w.height || 0);
+  return w.waves && H > 0 ? Math.min(2, Math.max(0.15, H / 1.2)) * Math.sqrt(weatherFactor) : 0;
+}
+/** Les vagues d'un plan d'eau : direction, nombre d'onde, amplitude, raideur, vitesse, longueur, phase. */
 function waveSet(w, weatherFactor = 1) {
   if (!w.waves) return [];
-  const H = Math.max(0, +w.height || 0) * weatherFactor, L = Math.max(2, +w.length || 36), base = ((+w.direction || 0) * Math.PI) / 180;
-  return WAVE_SHAPE.map(([lf, deg, af]) => {
+  const H = Math.max(0, +w.height || 0) * weatherFactor, L = Math.max(2, +w.length || 36), base = ((+w.direction || 0) * Math.PI) / 180, sp = +w.speed || 1;
+  // Crêtes : la part « pointue » des vagues (Gerstner) ; la tempête les rend plus raides
+  const chop = Math.min(1, Math.max(0, Math.min(1, +w.choppiness || 0)) * (0.85 + 0.2 * weatherFactor));
+  const swell = WAVE_SHAPE.map(([lf, deg, af], i) => {
     const k = (2 * Math.PI) / (L * lf), a = base + (deg * Math.PI) / 180;
-    const A = H * af, c = Math.sqrt(9.81 / k) * (+w.speed || 1);
-    const Q = Math.min(1, (Math.max(0, Math.min(1, +w.choppiness || 0)) / Math.max(1e-4, k * A * WAVE_SHAPE.length)));
-    return { dx: Math.sin(a), dz: Math.cos(a), k, A, Q, c };
+    return { dx: Math.sin(a), dz: Math.cos(a), k, A: H * af, c: Math.sqrt(9.81 / k) * sp, L: L * lf, ph: PHASE[i], Q: 0 };
   });
+  const sea = seaState(w, weatherFactor);
+  const small = CHOP_SHAPE.map(([len, deg], j) => {
+    const k = (2 * Math.PI) / len, a = base + (deg * Math.PI) / 180;
+    return { dx: Math.sin(a), dz: Math.cos(a), k, A: (0.05 * sea) / k, c: Math.sqrt(9.81 / k) * sp, L: len, ph: PHASE[WAVE_SHAPE.length + j], Q: 0 };
+  });
+  // Somme des pentes « pointues » < 1 : les crêtes se resserrent sans se retourner
+  for (const [list, part] of [[swell, 0.55], [small, 0.4]]) for (const v of list) v.Q = v.A > 0 ? Math.min(1, (chop * part) / (v.k * v.A * list.length)) : 0;
+  return swell.concat(small);
 }
 function displace(waves, x, z, t, out) {
   out.x = 0; out.y = 0; out.z = 0;
   for (const v of waves) {
-    const f = v.k * (v.dx * x + v.dz * z - v.c * t), c = Math.cos(f);
+    const f = v.k * (v.dx * x + v.dz * z - v.c * t) + v.ph, c = Math.cos(f);
     out.x += v.Q * v.A * v.dx * c; out.z += v.Q * v.A * v.dz * c; out.y += v.A * Math.sin(f);
   }
   return out;
@@ -61,13 +77,83 @@ function rippleHeight(ripples, x, z, t) {
   return y;
 }
 
+/**
+ * Maillage de l'eau : une grille en cercles autour de la caméra, très fine tout près (10 cm)
+ * et de plus en plus large au loin. Les petites vagues sont donc du vrai relief en 3D là où on les voit.
+ */
+const GRIDS = {};
+function polarGrid(seg) {
+  if (GRIDS[seg]) return GRIDS[seg];
+  const g = 1 + (2 * Math.PI) / seg, R = 2900;
+  const radii = [0];
+  for (let r = 0.1; r < R; r *= g) radii.push(r);
+  radii.push(R);
+  const nR = radii.length, pos = new Float32Array((1 + (nR - 1) * seg) * 3);
+  let k = 3;
+  for (let i = 1; i < nR; i++) for (let j = 0; j < seg; j++) {
+    const a = (j / seg) * Math.PI * 2;
+    pos[k++] = Math.cos(a) * radii[i]; pos[k++] = 0; pos[k++] = Math.sin(a) * radii[i];
+  }
+  const idx = new Uint32Array(seg * 3 + (nR - 2) * seg * 6);
+  let n = 0;
+  for (let j = 0; j < seg; j++) { idx[n++] = 0; idx[n++] = 1 + ((j + 1) % seg); idx[n++] = 1 + j; }
+  for (let i = 1; i < nR - 1; i++) {
+    const a0 = 1 + (i - 1) * seg, a1 = 1 + i * seg;
+    for (let j = 0; j < seg; j++) {
+      const j1 = (j + 1) % seg;
+      idx[n++] = a0 + j; idx[n++] = a0 + j1; idx[n++] = a1 + j;
+      idx[n++] = a0 + j1; idx[n++] = a1 + j1; idx[n++] = a1 + j;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const nor = new Float32Array(pos.length); for (let i = 1; i < nor.length; i += 3) nor[i] = 1;
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  return (GRIDS[seg] = geo);
+}
+const SEGMENTS = { bas: 160, moyen: 256, eleve: 384 };
+
+/** Détail de la surface : un relevé de mer (spectre de vagues de vent) calculé une fois, qui se répète sans couture. */
+let DETAIL = null;
+function detailTexture() {
+  if (DETAIL) return DETAIL;
+  const S = 256, sx = new Float32Array(S * S), sz = new Float32Array(S * S), COS = new Float32Array(S);
+  for (let i = 0; i < S; i++) COS[i] = Math.cos((i / S) * Math.PI * 2);
+  const rnd = rand(91), gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd());
+  for (let m = -12; m <= 12; m++) for (let n = 0; n <= 12; n++) {
+    if (n === 0 && m <= 0) continue;
+    const kl = Math.hypot(m, n), along = n / kl;
+    const P = (Math.exp(-1 / (kl * 0.32) ** 2) / kl ** 3.6) * (0.2 + along * along);
+    const amp = Math.sqrt(P) * gauss(), ph = Math.floor(rnd() * S), am = amp * m, an = amp * n;
+    for (let y = 0; y < S; y++) {
+      const b = n * y + ph, row = y * S;
+      for (let x = 0; x < S; x++) { const c = COS[(m * x + b) & (S - 1)]; sx[row + x] += am * c; sz[row + x] += an * c; }
+    }
+  }
+  let e = 0; for (let i = 0; i < sx.length; i++) e += sx[i] * sx[i] + sz[i] * sz[i];
+  const scale = 0.12 / Math.sqrt(e / sx.length / 2), data = new Uint8Array(S * S * 4);
+  for (let i = 0; i < sx.length; i++) {
+    data[i * 4] = Math.max(0, Math.min(255, 128 + sx[i] * scale * 255));
+    data[i * 4 + 1] = Math.max(0, Math.min(255, 128 + sz[i] * scale * 255));
+    data[i * 4 + 2] = 128; data[i * 4 + 3] = 255;
+  }
+  const t = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+  return (DETAIL = t);
+}
+
 const GLSL_WAVES = /* glsl */`
 uniform float uTime;
-uniform vec4 uWave[8];     // dx, dz, k, A
-uniform vec2 uWaveQC[8];   // Q, c
-uniform vec4 uRip[8];      // x, z, t0, force
+uniform vec4 uWave[${NW}];     // dx, dz, k, A
+uniform vec4 uWaveQC[${NW}];   // Q, c, longueur, phase
+uniform vec4 uRip[8];          // x, z, t0, force
+uniform vec2 uGridOff;
 varying float vCrest;
+varying float vJac;
 varying vec3 vWorldWater;
+varying vec2 vLocalW;
 float maxyRipple(vec2 p) {
   float y = 0.0;
   for (int i = 0; i < 8; i++) {
@@ -79,55 +165,76 @@ float maxyRipple(vec2 p) {
   }
   return y;
 }
-vec3 maxyWaves(vec2 p, out vec3 n) {
-  vec3 d = vec3(0.0); n = vec3(0.0, 1.0, 0.0); float crest = 0.0, amp = 0.0;
-  for (int i = 0; i < 8; i++) {
-    vec4 w = uWave[i]; float Q = uWaveQC[i].x, c = uWaveQC[i].y;
-    float f = w.z * (dot(w.xy, p) - c * uTime);
-    float cf = cos(f), sf = sin(f);
-    d.x += Q * w.w * w.x * cf; d.z += Q * w.w * w.y * cf; d.y += w.w * sf;
-    n.x -= w.x * w.z * w.w * cf; n.z -= w.y * w.z * w.w * cf; n.y -= Q * w.z * w.w * sf;
-    crest += w.w * sf; amp += w.w;
+// r : distance à la caméra. Une vague trop petite pour la grille à cette distance s'efface (pas de scintillement).
+vec3 maxyWaves(vec2 p, float r, out vec3 n, out float jac) {
+  vec3 d = vec3(0.0); n = vec3(0.0, 1.0, 0.0);
+  float crest = 0.0, amp = 0.0, jxx = 1.0, jzz = 1.0, jxz = 0.0;
+  for (int i = 0; i < ${NW}; i++) {
+    vec4 w = uWave[i]; vec4 q = uWaveQC[i];
+    float A = w.w * smoothstep(0.06 * r, 0.11 * r, q.z);
+    if (A <= 0.0) continue;
+    float f = w.z * (dot(w.xy, p) - q.y * uTime) + q.w;
+    float cf = cos(f), sf = sin(f), QA = q.x * A;
+    d.x += QA * w.x * cf; d.z += QA * w.y * cf; d.y += A * sf;
+    n.x -= w.x * w.z * A * cf; n.z -= w.y * w.z * A * cf; n.y -= q.x * w.z * A * sf;
+    float s = QA * w.z * sf;
+    jxx -= s * w.x * w.x; jzz -= s * w.y * w.y; jxz -= s * w.x * w.y;
+    if (i < ${WAVE_SHAPE.length}) { crest += A * sf; amp += A; }
   }
-  float r = maxyRipple(p);
+  float rp = maxyRipple(p);
   float e = 0.35;
-  float rx = maxyRipple(p + vec2(e, 0.0)) - r, rz = maxyRipple(p + vec2(0.0, e)) - r;
+  float rx = maxyRipple(p + vec2(e, 0.0)) - rp, rz = maxyRipple(p + vec2(0.0, e)) - rp;
   n = normalize(n + vec3(-rx / e, 0.0, -rz / e));
-  d.y += r;
+  d.y += rp;
   vCrest = amp > 0.0 ? clamp(crest / amp, -1.0, 1.0) : 0.0;
+  jac = jxx * jzz - jxz * jxz;
   return d;
 }`;
+
+const _o = new THREE.Vector3(), _c = new THREE.Vector3(), _v = new THREE.Vector3(), _t = new THREE.Vector3(), _look = new THREE.Vector3();
+const _n = new THREE.Vector3(0, 1, 0), _rot = new THREE.Matrix4(), _plane = new THREE.Plane(), _clip = new THREE.Vector4(), _q = new THREE.Vector4(), _size = new THREE.Vector2();
 
 /** Le maillage d'un plan d'eau (objet « water »). */
 export function buildWater(def) {
   const w = (def.water = Object.assign(defaultWater(), def.water || {}));
   const size = Math.max(10, Math.min(2000, +w.size || 300));
-  const seg = SEGMENTS[w.detail] || SEGMENTS.moyen;
-  const geo = new THREE.PlaneGeometry(size, size, seg, seg).rotateX(-Math.PI / 2);
+  const geo = polarGrid(SEGMENTS[w.detail] || SEGMENTS.moyen);
   const uniforms = {
     uTime: { value: 0 },
     uWave: { value: Array.from({ length: NW }, () => new THREE.Vector4()) },
-    uWaveQC: { value: Array.from({ length: NW }, () => new THREE.Vector2()) },
+    uWaveQC: { value: Array.from({ length: NW }, () => new THREE.Vector4()) },
+    uGridOff: { value: new THREE.Vector2() },
+    uHalf: { value: w.horizon ? 0 : size / 2 },
     uTrail: { value: Array.from({ length: 24 }, () => new THREE.Vector4(0, 0, -99, 0)) },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uSunK: { value: 1 },
     uChop: { value: 1 },
+    uSea: { value: 1 },
+    uDetail: { value: detailTexture() },
+    uRefl: { value: null },
+    uReflMat: { value: new THREE.Matrix4() },
+    uReflOn: { value: 0 },
+    uLevel: { value: 0 },
     uRip: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
     uShallow: { value: new THREE.Color(w.shallow) },
     uFoam: { value: w.foam ? 1 : 0 },
     uRain: { value: 0 }
   };
   const mat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(w.deep), roughness: 0.06, metalness: 0, ior: 1.333, specularIntensity: 1, envMapIntensity: 1,
+    color: new THREE.Color(w.deep), roughness: 0.05, metalness: 0, ior: 1.333, specularIntensity: 1, envMapIntensity: 1,
     transparent: (+w.opacity || 1) < 1, opacity: +w.opacity || 1, side: THREE.FrontSide
   });
   mat.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = GLSL_WAVES + '\n' + sh.vertexShader
-      .replace('#include <beginnormal_vertex>', `vec3 wp0 = (modelMatrix * vec4(position, 1.0)).xyz; vec3 waveN; vec3 waveD = maxyWaves(wp0.xz, waveN); vec3 objectNormal = waveN;`)
-      .replace('#include <begin_vertex>', 'vec3 transformed = position + waveD; vWorldWater = wp0 + waveD;');
-    sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying vec3 vWorldWater;
-uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop;
+      .replace('#include <beginnormal_vertex>', `vec3 gp = position; gp.xz += uGridOff;
+  vec3 wp0 = (modelMatrix * vec4(gp, 1.0)).xyz; vec3 waveN; float waveJ;
+  vec3 waveD = maxyWaves(wp0.xz, max(1.0, distance(cameraPosition.xz, wp0.xz)), waveN, waveJ);
+  vJac = waveJ; vLocalW = gp.xz; vec3 objectNormal = waveN;`)
+      .replace('#include <begin_vertex>', 'vec3 transformed = gp + waveD; vWorldWater = wp0 + waveD;');
+    sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying float vJac; varying vec3 vWorldWater; varying vec2 vLocalW;
+uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop; uniform float uSea; uniform float uHalf;
+uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
 // Gouttes de pluie : un cercle qui s'ouvre dans chaque case de 0,6 m, à un moment au hasard
 float mxH2(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15743.123); }
 vec2 mxRain(vec2 p, float t) {
@@ -143,35 +250,30 @@ vec2 mxRain(vec2 p, float t) {
   }
   return s;
 }
-// Petit clapot : 9 ondes courtes (25 cm à 3 m), seulement pour la lumière (pas de géométrie).
-// Pentes faibles comme en vrai (environ 0,06 chacune) ; les plus fines s'effacent avant de scintiller.
-vec2 mxChop(vec2 p, float t, float dist) {
-  vec2 s = vec2(0.0);
-  const float L[9] = float[9](3.1, 2.3, 1.7, 1.2, 0.83, 0.57, 0.41, 0.31, 0.24);
-  const float D[9] = float[9](0.2, -0.9, 1.7, -2.4, 2.9, -0.4, 1.1, -1.6, 2.3);
-  for (int i = 0; i < 9; i++) {
-    float keep = 1.0 - smoothstep(L[i] * 9.0, L[i] * 28.0, dist);
-    if (keep <= 0.0) continue;
-    vec2 d = vec2(sin(D[i]), cos(D[i]));
-    float k = 6.2831853 / L[i], c = sqrt(9.81 / k);
-    float a = 0.0105 * L[i];
-    s += d * (a * k * cos(k * (dot(d, p) - c * t) + float(i) * 1.7)) * keep;
-  }
-  return s;
+// Pente du relevé de mer (3 tailles qui dérivent dans des sens différents : pas de motif qui se répète)
+vec2 mxDetail(vec2 p, float t, float vd) {
+  vec2 a = texture2D(uDetail, p / 9.0 + vec2(t * 0.021, t * 0.013)).rg - 0.5;
+  vec2 q = mat2(0.8, -0.6, 0.6, 0.8) * p;
+  vec2 b = texture2D(uDetail, q / 23.0 - vec2(t * 0.011, -t * 0.017)).rg - 0.5;
+  vec2 c = texture2D(uDetail, p.yx / 2.7 + vec2(-t * 0.05, t * 0.03)).rg - 0.5;
+  return a * 0.55 + b * 0.7 * smoothstep(6.0, 60.0, vd) + c.yx * 0.45 * (1.0 - smoothstep(3.0, 22.0, vd));
 }
 float mxHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(mxHash(i), mxHash(i + vec2(1, 0)), u.x), mix(mxHash(i + vec2(0, 1)), mxHash(i + vec2(1, 1)), u.x), u.y); }
 ` + sh.fragmentShader
+      .replace('#include <clipping_planes_fragment>', `if (uHalf > 0.0 && (abs(vLocalW.x) > uHalf || abs(vLocalW.y) > uHalf)) discard;
+#include <clipping_planes_fragment>`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-  // Crêtes plus claires (la lumière traverse l'eau) et écume sur le haut des vagues
+  // Crêtes plus claires (la lumière traverse l'eau)
   float crest = smoothstep(0.15, 0.95, vCrest);
-  diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, crest * 0.55);
-  // Écume en filaments sur les crêtes, plus le sillage laissé par les objets (planche, bateau...)
+  diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, crest * 0.5);
+  // Écume : là où les vagues se resserrent et déferlent (mesure de la compression de la surface), en filaments
   vec2 fp = vWorldWater.xz;
   float f1 = mxNoise(fp * 0.55 + vec2(uTime * 0.11, 0.0)), f2 = mxNoise(fp * 2.3 - vec2(0.0, uTime * 0.3)), f3 = mxNoise(fp * 7.0 + uTime * 0.5);
   float streaks = smoothstep(0.42, 0.78, f1 * 0.55 + f2 * 0.3 + f3 * 0.15);
-  float foam = uFoam * smoothstep(0.5, 0.97, vCrest + (f1 - 0.5) * 0.4) * (0.3 + 0.7 * streaks);
+  float breakF = smoothstep(0.6 + 0.22 * clamp(uSea - 0.9, 0.0, 1.0), 0.18, vJac + (f1 - 0.5) * 0.25) * smoothstep(0.2, 0.7, uSea);
+  float foam = uFoam * clamp(breakF * (0.3 + 0.7 * streaks) + smoothstep(0.85, 1.0, vCrest) * 0.12 * streaks, 0.0, 1.0);
   float wake = 0.0;
   for (int i = 0; i < 24; i++) {
     float age = uTime - uTrail[i].z;
@@ -184,11 +286,11 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 0.97), foam);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
-  roughnessFactor = clamp(roughnessFactor + foam * 0.55 + uRain * 0.12 + smoothstep(12.0, 380.0, length(vViewPosition)) * 0.2, 0.0, 1.0);`)
+  roughnessFactor = clamp(roughnessFactor + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.14, 0.0, 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition);
-    vec2 sl = mxChop(vWorldWater.xz, uTime, vd) * uChop * (1.0 + uRain * 0.6) + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0);
+    vec2 sl = mxDetail(vWorldWater.xz, uTime, vd) * uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0);
     normal = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
   }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -198,23 +300,93 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     float back = pow(clamp(dot(V, -uSunDir) + 0.15, 0.0, 1.0), 3.0);
     float thin = smoothstep(-0.1, 0.85, vCrest);
     totalEmissiveRadiance += uShallow * (back * thin * 1.4 + thin * 0.12) * uSunK * (1.0 - foam);
-  }`);
+  }`)
+      .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+  #if defined( RE_IndirectSpecular )
+  if (uReflOn > 0.5) {
+    // Reflet réel (ciel, nuages, soleil couchant, objets), déformé par les vagues
+    vec3 wn = inverseTransformDirection(normal, viewMatrix);
+    vec4 rc = uReflMat * vec4(vWorldWater.x, uLevel, vWorldWater.z, 1.0);
+    vec2 ruv = rc.xy / rc.w + clamp(wn.xz, -0.5, 0.5) * 0.09;
+    float edge = smoothstep(0.0, 0.05, ruv.x) * smoothstep(1.0, 0.95, ruv.x) * smoothstep(0.0, 0.05, ruv.y) * smoothstep(1.0, 0.95, ruv.y);
+    vec3 rcol = texture2D(uRefl, clamp(ruv, 0.002, 0.998)).rgb;
+    radiance = mix(radiance, rcol, edge * (1.0 - smoothstep(0.12, 0.45, material.roughness)));
+  }
+  #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water';
+  mat.customProgramCacheKey = () => 'maxy-water-3';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
   mesh.userData.water = { def: w, uniforms, waves: [], ripples: [], factor: 1 };
   mesh.renderOrder = 1;
-  if (w.horizon) {
-    // Horizon : un grand plan sans vagues autour de l'eau, pour une mer qui va jusqu'au bout du monde
-    const far = new THREE.Mesh(new THREE.RingGeometry(size * 0.49, 1600, 64, 1).rotateX(-Math.PI / 2),
-      new THREE.MeshPhysicalMaterial({ color: new THREE.Color(w.deep), roughness: 0.12, metalness: 0, ior: 1.333 }));
-    far.position.y = -0.05;
-    far.name = '__horizon';
-    far.raycast = () => {};
-    mesh.add(far);
-  }
+  // Sélection dans l'éditeur : le carré de la taille choisie (la grille, elle, suit la caméra)
+  const box = new THREE.Box3(new THREE.Vector3(-size / 2, -1, -size / 2), new THREE.Vector3(size / 2, 1, size / 2));
+  mesh.raycast = function (raycaster, hits) {
+    this.getWorldPosition(_o);
+    _plane.set(_n, -_o.y);
+    const p = raycaster.ray.intersectPlane(_plane, _v);
+    if (!p || Math.abs(p.x - _o.x) > size / 2 || Math.abs(p.z - _o.z) > size / 2) return;
+    const d = raycaster.ray.origin.distanceTo(p);
+    if (d >= raycaster.near && d <= raycaster.far) hits.push({ distance: d, point: p.clone(), object: this });
+  };
+  mesh.userData.box = box;
+  // Avant chaque image : grille centrée sur la caméra, puis le reflet (vue miroir sous la surface)
+  const refl = { rt: null, cam: new THREE.PerspectiveCamera(), busy: false, mat: uniforms.uReflMat.value };
+  mesh.onBeforeRender = (renderer, scene, camera) => {
+    if (refl.busy) return;
+    mesh.getWorldPosition(_o); _c.setFromMatrixPosition(camera.matrixWorld);
+    let ox = _c.x - _o.x, oz = _c.z - _o.z;
+    const half = uniforms.uHalf.value;
+    if (half > 0) { ox = Math.max(-half, Math.min(half, ox)); oz = Math.max(-half, Math.min(half, oz)); }
+    uniforms.uGridOff.value.set(ox, oz);
+    uniforms.uLevel.value = _o.y;
+    uniforms.uReflOn.value = 0;
+    if (w.reflections === false || !camera.isPerspectiveCamera || _c.y < _o.y + 0.02) return;
+    renderer.getDrawingBufferSize(_size);
+    const rw = Math.max(64, Math.round(_size.x * 0.5)), rh = Math.max(64, Math.round(_size.y * 0.5));
+    if (!refl.rt) refl.rt = new THREE.WebGLRenderTarget(rw, rh, { type: THREE.HalfFloatType });
+    else if (refl.rt.width !== rw || refl.rt.height !== rh) refl.rt.setSize(rw, rh);
+    const vc = refl.cam;
+    // Caméra miroir (comme un reflet dans un lac), coupée sous la surface
+    _v.subVectors(_o.set(_c.x, _o.y, _c.z), _c).reflect(_n).negate().add(_o);
+    _rot.extractRotation(camera.matrixWorld);
+    _look.set(0, 0, -1).applyMatrix4(_rot).add(_c);
+    _t.subVectors(_o, _look).reflect(_n).negate().add(_o);
+    vc.position.copy(_v);
+    vc.up.set(0, 1, 0).applyMatrix4(_rot).reflect(_n);
+    vc.lookAt(_t);
+    vc.far = camera.far; vc.near = camera.near;
+    vc.layers.mask = camera.layers.mask;
+    vc.updateMatrixWorld();
+    vc.projectionMatrix.copy(camera.projectionMatrix);
+    refl.mat.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+    refl.mat.multiply(vc.projectionMatrix).multiply(vc.matrixWorldInverse);
+    _plane.setFromNormalAndCoplanarPoint(_n, _t.set(_c.x, _o.y - 0.35, _c.z)).applyMatrix4(vc.matrixWorldInverse);
+    _clip.set(_plane.normal.x, _plane.normal.y, _plane.normal.z, _plane.constant);
+    const pm = vc.projectionMatrix.elements;
+    _q.set((Math.sign(_clip.x) + pm[8]) / pm[0], (Math.sign(_clip.y) + pm[9]) / pm[5], -1, (1 + pm[10]) / pm[14]);
+    _clip.multiplyScalar(2 / _clip.dot(_q));
+    pm[2] = _clip.x; pm[6] = _clip.y; pm[10] = _clip.z + 1; pm[14] = _clip.w;
+    const flare = refl.flare !== undefined ? refl.flare : (refl.flare = scene.getObjectByName('__flare') || null);
+    const flareVis = flare && flare.visible;
+    const prevRT = renderer.getRenderTarget(), prevXR = renderer.xr.enabled, prevShadow = renderer.shadowMap.autoUpdate;
+    refl.busy = true; mesh.visible = false; if (flare) flare.visible = false;
+    renderer.xr.enabled = false; renderer.shadowMap.autoUpdate = false;
+    try {
+      renderer.setRenderTarget(refl.rt);
+      renderer.state.buffers.depth.setMask(true);
+      if (renderer.autoClear === false) renderer.clear();
+      renderer.render(scene, vc);
+    } finally {
+      renderer.xr.enabled = prevXR; renderer.shadowMap.autoUpdate = prevShadow;
+      renderer.setRenderTarget(prevRT);
+      if (camera.viewport !== undefined) renderer.state.viewport(camera.viewport);
+      mesh.visible = true; if (flare) flare.visible = flareVis; refl.busy = false;
+    }
+    uniforms.uRefl.value = refl.rt.texture;
+    uniforms.uReflOn.value = 1;
+  };
   setWaves(mesh, 1);
   return mesh;
 }
@@ -222,25 +394,29 @@ function setWaves(mesh, factor) {
   const st = mesh.userData.water;
   st.factor = factor;
   st.waves = waveSet(st.def, factor);
+  st.uniforms.uSea.value = seaState(st.def, factor);
   for (let i = 0; i < NW; i++) {
     const v = st.waves[i];
     st.uniforms.uWave.value[i].set(v ? v.dx : 0, v ? v.dz : 0, v ? v.k : 0, v ? v.A : 0);
-    st.uniforms.uWaveQC.value[i].set(v ? v.Q : 0, v ? v.c : 0);
+    st.uniforms.uWaveQC.value[i].set(v ? v.Q : 0, v ? v.c : 0, v ? v.L : 0, v ? v.ph : 0);
   }
 }
 
 const tmp = { x: 0, y: 0, z: 0 };
 /** Hauteur de la surface de cette eau au point (x, z) du monde (en tenant compte du déplacement horizontal des vagues). */
-function surfaceAt(mesh, x, z) {
+function surfaceAt(mesh, x, z, swellOnly = false) {
   const st = mesh.userData.water, t = st.uniforms.uTime.value;
+  const waves = swellOnly ? st.waves.slice(0, WAVE_SHAPE.length) : st.waves;
   const o = mesh.getWorldPosition(new THREE.Vector3());
   let px = x, pz = z;
-  for (let i = 0; i < 4; i++) { displace(st.waves, px, pz, t, tmp); px = x - tmp.x; pz = z - tmp.z; }
-  displace(st.waves, px, pz, t, tmp);
+  for (let i = 0; i < 4; i++) { displace(waves, px, pz, t, tmp); px = x - tmp.x; pz = z - tmp.z; }
+  displace(waves, px, pz, t, tmp);
   return o.y + tmp.y + rippleHeight(st.ripples, x, z, t);
 }
 function inside(mesh, x, z) {
-  const st = mesh.userData.water, o = mesh.getWorldPosition(new THREE.Vector3()), h = (+st.def.size || 300) / 2;
+  const st = mesh.userData.water;
+  if (st.def.horizon) return true; // mer jusqu'au bout du monde
+  const o = mesh.getWorldPosition(new THREE.Vector3()), h = (+st.def.size || 300) / 2;
   return Math.abs(x - o.x) <= h && Math.abs(z - o.z) <= h;
 }
 function waters(world) {
@@ -248,9 +424,9 @@ function waters(world) {
   world.scene.traverse(o => { if (o.userData.water && o.visible) out.push(o); });
   return out;
 }
-/** Eau sous le point (x, z) : { height, water } ou null. */
-export function waterAt(world, x, z) {
-  for (const m of waters(world)) if (inside(m, x, z)) return { height: surfaceAt(m, x, z), water: m };
+/** Eau sous le point (x, z) : { height, water } ou null. swellOnly : seulement la houle (sans le petit clapot). */
+export function waterAt(world, x, z, swellOnly = false) {
+  for (const m of waters(world)) if (inside(m, x, z)) return { height: surfaceAt(m, x, z, swellOnly), water: m };
   return null;
 }
 
@@ -504,9 +680,11 @@ export function applyNature(world, env) {
     world.flareAnchor = new THREE.Object3D(); world.flareAnchor.name = '__flare'; world.flareAnchor.add(world.flare);
     world.clouds = makeClouds();
     world.night = makeNightDome();
-    world.scene.add(world.night);
     world.rain = makeRain(false); world.snow = makeRain(true);
-    world.scene.add(world.physSky, world.stars, world.moonGlow, world.moon, world.sunGlow, world.flareAnchor, world.clouds, world.rain, world.snow);
+    // Ciel, astres et nuages : un groupe qui suit la caméra (on peut voler des kilomètres sans sortir du ciel)
+    world.skyRoot = new THREE.Group(); world.skyRoot.name = '__skyRoot';
+    world.skyRoot.add(world.physSky, world.night, world.stars, world.moonGlow, world.moon, world.sunGlow, world.flareAnchor, world.clouds);
+    world.scene.add(world.skyRoot, world.rain, world.snow);
   }
   world.physSky.visible = true;
   world.nature = { nat, clock: +nat.time || 0, flash: 0, nextFlash: 4, envKey: '', envAt: 0 };
@@ -645,6 +823,7 @@ export function updateNature(world, dt, { camera = null, renderer = null, playin
   }
   N.flash = Math.max(0, N.flash - dt * 6);
   world.clouds.material.uniforms.uTime.value = world.waterTime;
+  if (camera && world.skyRoot) { camera.getWorldPosition(world.skyRoot.position); world.skyRoot.updateMatrixWorld(true); }
   updateSky(world);
   updatePrecip(world.rain, camera, dt, W.rain || 1);
   updatePrecip(world.snow, camera, dt, 1);

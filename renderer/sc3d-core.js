@@ -244,7 +244,8 @@ export function worldBox(obj, out = new THREE.Box3()) {
   obj.traverse(o => {
     if (!o.isMesh || !o.geometry) return;
     if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-    _box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    // L'eau : sa grille suit la caméra, sa vraie taille est dans userData.box
+    _box.copy(o.userData.box || o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
     out.union(_box);
   });
   if (!out.isEmpty() && out.max.y - out.min.y < 0.05) out.min.y -= 0.2;

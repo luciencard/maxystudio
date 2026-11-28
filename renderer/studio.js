@@ -533,6 +533,7 @@ function renderObj3D(box, o) {
       ${lbl('Eau profonde')}${color('water.deep', w.deep)}${lbl('Crêtes')}${color('water.shallow', w.shallow)}
       ${lbl('Opacité')}${range('water.opacity', w.opacity, 0.3, 1, 0.01)}
       ${lbl('Écume')}${check('water.foam', w.foam !== false, 'Sur les crêtes')}
+      ${lbl('Reflets')}${check('water.reflections', w.reflections !== false, 'Nuages et objets dans l\'eau')}
       ${lbl('Horizon')}${check('water.horizon', w.horizon !== false, 'Mer jusqu\'au bout du monde')}
       <div class="full in-sub">Physique</div>
       ${lbl('Flottaison')}${check('water.floating', w.floating !== false, 'Les objets avec physique flottent')}

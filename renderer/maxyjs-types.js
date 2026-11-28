@@ -137,10 +137,12 @@ declare namespace Maxy {
     remove(id: string): void;
     leave(): void;
   }
+  /** Hauteur du sol des terrains au point (x, z) du monde, ou null s'il n'y a pas de terrain dessous. */
+  function terrainHeight(x: number, z: number): number | null;
   /** Nature (projets 3D) : ciel réaliste (Environnement > Nature), météo, heure du jour, eau (objet Océan). */
   const nature: {
-    /** Hauteur de la surface de l'eau au point (x, z), ou null hors de l'eau. */
-    waterHeight(x: number, z: number): number | null;
+    /** Hauteur de la surface de l'eau au point (x, z), ou null hors de l'eau. swellOnly = true : seulement la houle, sans le petit clapot (pente d'une vague pour un surf, un bateau). */
+    waterHeight(x: number, z: number, swellOnly?: boolean): number | null;
     /** Éclaboussure et ronds dans l'eau (force 0 à 3). */
     splash(x: number, y: number, z: number, strength?: number): boolean;
     setWeather(weather: 'clair' | 'nuageux' | 'pluie' | 'orage' | 'brouillard' | 'neige'): boolean;
