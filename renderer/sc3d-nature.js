@@ -21,7 +21,7 @@ export function defaultNature() {
 }
 export function defaultWater() {
   return {
-    size: 300, detail: 'moyen', waves: true, height: 1.2, length: 36, speed: 1, direction: 0, choppiness: 0.55,
+    size: 300, detail: 'ultra', waves: true, height: 1.2, length: 36, speed: 1, direction: 0, choppiness: 0.55,
     deep: '#06324f', shallow: '#1b8a8f', foam: true, opacity: 0.95, floating: true, splashes: true, reactive: true, horizon: true, reflections: true
   };
 }
@@ -86,7 +86,7 @@ function rippleHeight(ripples, x, z, t) {
 const GRIDS = {};
 function polarGrid(seg) {
   if (GRIDS[seg]) return GRIDS[seg];
-  const g = 1 + (2 * Math.PI) / seg, R = 2900;
+  const g = 1 + (2 * Math.PI) / seg, R = 6000;
   const radii = [0];
   for (let r = 0.1; r < R; r *= g) radii.push(r);
   radii.push(R);
@@ -200,7 +200,7 @@ const _n = new THREE.Vector3(0, 1, 0), _rot = new THREE.Matrix4(), _plane = new 
 export function buildWater(def) {
   const w = (def.water = Object.assign(defaultWater(), def.water || {}));
   const size = Math.max(10, Math.min(2000, +w.size || 300));
-  const geo = polarGrid(SEGMENTS[w.detail] || SEGMENTS.moyen);
+  const geo = polarGrid(SEGMENTS.ultra);   // une seule qualité : Realistic Water
   const uniforms = {
     uTime: { value: 0 },
     uWave: { value: Array.from({ length: NW }, () => new THREE.Vector4()) },
@@ -320,11 +320,13 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   diffuseColor.rgb = mix(diffuseColor.rgb * 0.45, vec3(0.93, 0.96, 0.97), foam);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
-  roughnessFactor = clamp(roughnessFactor + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.14, 0.0, 1.0);`)
+  // nappes de calme (vent plus faible par endroits) : bandes plus lisses qui reflètent mieux le ciel
+  float slick = smoothstep(0.55, 0.8, mxNoise(wq / 140.0 + vec2(uTime * 0.004, 0.0)) * 0.7 + mxNoise(fp / 47.0) * 0.3);
+  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.45) + foam * 0.55 + uRain * 0.12 + smoothstep(25.0, 600.0, length(vViewPosition)) * 0.14, 0.0, 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition), fpx = length(fwidth(vWorldWater.xz));
-    float dk = uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5);
+    float dk = uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.5);
     vec2 sl = mxDetail(vWorldWater.xz, uTime, vd, fpx) * dk + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0) * (1.0 - smoothstep(0.015, 0.05, fpx));
     // Anti-scintillement : la variation de la normale d'un pixel à l'autre (et le détail retiré) devient de la rugosité
     vec3 nv = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
@@ -359,7 +361,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-6';
+  mat.customProgramCacheKey = () => 'maxy-water-7';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -389,7 +391,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     uniforms.uReflOn.value = 0;
     if (w.reflections === false || !camera.isPerspectiveCamera || _c.y < _o.y + 0.02) return;
     renderer.getDrawingBufferSize(_size);
-    const rk = w.detail === 'ultra' ? 1 : 0.75, rw = Math.max(64, Math.round(_size.x * rk)), rh = Math.max(64, Math.round(_size.y * rk));
+    const rk = 1, rw = Math.max(64, Math.round(_size.x * rk)), rh = Math.max(64, Math.round(_size.y * rk));
     if (!refl.rt) refl.rt = new THREE.WebGLRenderTarget(rw, rh, { type: THREE.HalfFloatType, samples: 4 });
     else if (refl.rt.width !== rw || refl.rt.height !== rh) refl.rt.setSize(rw, rh);
     const vc = refl.cam;
@@ -824,6 +826,7 @@ function makeVolClouds() {
       layout(location = 1) out highp vec4 oDst;
       uniform sampler3D uNoise; uniform float uTime, uCover, uBase, uTop, uDens, uSteps, uMaxD;
       uniform vec3 uSun, uLight, uAmbTop, uAmbBot, uHaze, uOrigin; uniform vec2 uWind; varying vec3 vW;
+      float gFar;
       float hg(float mu, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * mu, 1.5); }
       float dens(vec3 p, bool fine) {
         float hf = (p.y - uBase) / (uTop - uBase);
@@ -840,7 +843,8 @@ function makeVolClouds() {
         float n3 = clamp((texture(uNoise, q / 1500.0 + vec3(0.0, hf * 0.1, 0.0)).r - 0.5) / 0.34, 0.0, 1.0);
         float d = cl * prof - (1.0 - n3) * (0.35 + 0.35 * (1.0 - cl)) * (1.0 - hf * 0.3);
         if (d <= 0.0) return 0.0;
-        if (fine) d -= (1.0 - clamp((texture(uNoise, q / 320.0 + vec3(0.0, -uTime * 0.0006, 0.0)).g - 0.3) / 0.36, 0.0, 1.0)) * mix(0.4, 0.18, hf) * (1.0 - d);
+        if (fine) { float e1 = 1.0 - clamp((texture(uNoise, q / 320.0 + vec3(0.0, -uTime * 0.0006, 0.0)).g - 0.3) / 0.36, 0.0, 1.0), e2 = 1.0 - clamp((texture(uNoise, q / 95.0).g - 0.3) / 0.36, 0.0, 1.0);
+          d -= (e1 * 0.75 + e2 * 0.25 * gFar) * mix(0.45, 0.2, hf) * (1.0 - d) * mix(1.0, 0.6, 1.0 - gFar); }
         return clamp(d, 0.0, 1.0) * uDens;
       }
       void main(){
@@ -851,13 +855,14 @@ function makeVolClouds() {
         else { float a = (uBase - ro.y) / rd.y, b = (uTop - ro.y) / rd.y; t0 = max(min(a, b), 0.0); t1 = min(max(a, b), uMaxD); }
         if (t1 <= t0) return;
         float mu = dot(rd, uSun);
-        float ph = min(4.5, mix(hg(mu, 0.65), hg(mu, -0.2), 0.4));
+        float ph = min(6.0, mix(hg(mu, 0.7), hg(mu, -0.2), 0.35));
         float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float t = t0, T = 1.0, tD = -1.0, fineLeft = 0.0; vec3 L = vec3(0.0);
         float dt = max(12.0, t0 * 0.012); t += dt * jit;
         for (int i = 0; i < 96; i++) {
           if (float(i) >= uSteps || t > t1) break;
           vec3 p = ro + rd * t;
+          gFar = 1.0 - smoothstep(1500.0, 6000.0, t);   // au loin, pas de détail plus fin qu'un pixel (pas de grain)
           float d = dens(p, true);
           // Entrée dans un nuage après un grand pas : on recule et on avance finement (pas de rayures)
           bool back = d > 0.002 && fineLeft <= 0.0 && dt > 30.0 && t > t0 + dt;
@@ -868,7 +873,7 @@ function makeVolClouds() {
               float od = 0.0, s = 0.0, lk = t > 2000.0 ? 2.0 : 1.0;
               for (int j = 1; j <= 4; j++) { float l = float(j * j) * 18.0 * lk; od += dens(p + uSun * (s + l * 0.5), false) * l; s += l; }
               float hf = clamp((p.y - uBase) / (uTop - uBase), 0.0, 1.0);
-              float sig = 0.045 * d;
+              float sig = 0.062 * d;
               float beer = exp(-od * 0.006) * 0.75 + exp(-od * 0.0015) * 0.25;
               float powder = 1.0 - exp(-d * 8.0);
               vec3 S = uLight * beer * ph * mix(0.5, 1.0, powder) * 3.2 + mix(uAmbBot, uAmbTop, hf) * 1.4;
@@ -899,7 +904,7 @@ function makeVolClouds() {
     vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
     fragmentShader: `uniform sampler2D uCol; uniform sampler2D uDst; uniform vec2 uRes; uniform mat4 projectionMatrix; varying vec3 vW;
       void main(){
-        vec2 uv = gl_FragCoord.xy / uRes, o = 0.85 / max(uRes * 0.5, vec2(1.0));
+        vec2 uv = gl_FragCoord.xy / uRes, o = 0.5 / max(uRes * 0.5, vec2(1.0));
         vec4 c = texture2D(uCol, uv) * 0.4 + (texture2D(uCol, uv + vec2(o.x, o.y)) + texture2D(uCol, uv + vec2(-o.x, o.y)) + texture2D(uCol, uv + vec2(o.x, -o.y)) + texture2D(uCol, uv + vec2(-o.x, -o.y))) * 0.15;
         if (c.a < 0.004) discard;
         float dist = texture2D(uDst, uv).r;
@@ -1074,7 +1079,7 @@ function updateSky(world) {
   vu.uDens.value = 0.8 + 0.9 * W.clouds; vu.uSun.value.copy(dayK > 0.02 ? sun : moonDir);
   vu.uLight.value.copy(cu.uLight.value).multiplyScalar(dayK > 0.02 ? 1 : 0.35);
   vu.uAmbTop.value.set(0.42, 0.54, 0.76).lerp(new THREE.Color(0.36, 0.39, 0.44), W.clouds).multiplyScalar((0.04 + 0.96 * dayK) * (0.45 + 0.55 * W.light) + N.flash * 1.5);
-  vu.uAmbBot.value.copy(vu.uAmbTop.value).multiplyScalar(0.42);
+  vu.uAmbBot.value.copy(vu.uAmbTop.value).multiplyScalar(0.3);
   vu.uWind.value.set(N.wind.x * 1.6, N.wind.z * 1.6);
   // Brouillard de la météo (sauf si la scène a son propre brouillard)
   const envFog = world.env && world.env.fog && world.env.fog.enabled;
@@ -1280,9 +1285,9 @@ export const FLORA = {
 export const TREE_SPECIES = [['chene', 'Chêne'], ['bouleau', 'Bouleau'], ['pin', 'Pin'], ['sapin', 'Sapin'], ['palmier', 'Palmier']];
 export function defaultTree() { return { species: 'chene', seed: 1, height: 9 }; }
 const TREES = {
-  chene: { trunk: 0.42, depth: 4, kids: [5, 3, 3, 2], angle: [0.85, 0.65, 0.6, 0.55], lenK: [0.5, 0.62, 0.6, 0.6], up: 0.22, droop: 0, wobble: 0.5, rad: 0.028, leaf: 'feuillu', leafSize: 1.7, leafN: 5, bark: 'chene', sides: 10 },
-  bouleau: { trunk: 0.42, depth: 3, kids: [6, 3, 3], angle: [0.55, 0.6, 0.7], lenK: [0.42, 0.55, 0.6], up: 0.35, droop: 0.35, wobble: 0.35, rad: 0.016, leaf: 'bouleau', leafSize: 1.15, leafN: 6, bark: 'bouleau', sides: 8 },
-  pin: { trunk: 0.66, depth: 3, kids: [6, 3, 2], angle: [1.05, 0.7, 0.6], lenK: [0.3, 0.6, 0.6], up: 0.5, droop: 0, wobble: 0.45, rad: 0.022, leaf: 'aiguilles', leafSize: 1.5, leafN: 5, bark: 'pin', sides: 9 },
+  chene: { trunk: 0.42, depth: 4, kids: [5, 3, 3, 2], angle: [0.85, 0.65, 0.6, 0.55], lenK: [0.5, 0.62, 0.6, 0.6], up: 0.22, droop: 0, wobble: 0.5, rad: 0.028, leaf: 'feuillu', leafSize: 1.45, leafN: 8, bark: 'chene', sides: 10 },
+  bouleau: { trunk: 0.42, depth: 3, kids: [6, 3, 3], angle: [0.55, 0.6, 0.7], lenK: [0.42, 0.55, 0.6], up: 0.35, droop: 0.35, wobble: 0.35, rad: 0.016, leaf: 'bouleau', leafSize: 1.0, leafN: 9, bark: 'bouleau', sides: 8 },
+  pin: { trunk: 0.66, depth: 3, kids: [6, 3, 2], angle: [1.05, 0.7, 0.6], lenK: [0.3, 0.6, 0.6], up: 0.5, droop: 0, wobble: 0.45, rad: 0.022, leaf: 'aiguilles', leafSize: 1.4, leafN: 7, bark: 'pin', sides: 9 },
   sapin: { conic: true, rad: 0.022, leaf: 'aiguilles', leafSize: 1.7, bark: 'sapin', sides: 9 },
   palmier: { palm: true, rad: 0.028, bark: 'palmier', sides: 10 }
 };
@@ -1343,7 +1348,7 @@ function leafTexture(kind) {
     } else {
       // Bouquet de feuilles
       const pal = kind === 'bouleau' ? [[96, 142, 52], [120, 160, 60], [78, 120, 42]] : [[52, 92, 34], [70, 112, 40], [40, 76, 28], [88, 120, 44]];
-      const N = kind === 'bouleau' ? 150 : 130;
+      const N = kind === 'bouleau' ? 240 : 220;
       for (let i = 0; i < N; i++) {
         const r = Math.sqrt(rnd()) * 100, a = rnd() * Math.PI * 2, x = 128 + Math.cos(a) * r, y = 128 + Math.sin(a) * r;
         const c = pal[Math.floor(rnd() * pal.length)], v = 0.7 + rnd() * 0.5 - r / 400;
@@ -1376,25 +1381,25 @@ const MATS = {};
 function treeMaterials(P) {
   const key = P.bark + '|' + (P.leaf || 'palme');
   if (MATS[key]) return MATS[key];
-  const bark = new THREE.MeshStandardMaterial({ map: barkTexture(P.bark), roughness: 0.95, metalness: 0 });
+  const bark = new THREE.MeshStandardMaterial({ map: barkTexture(P.bark), bumpMap: barkTexture(P.bark), bumpScale: 2.2, vertexColors: true, roughness: 0.95, metalness: 0 });
   bark.onBeforeCompile = sh => swayShader(sh, false); bark.customProgramCacheKey = () => 'maxy-bark';
-  const leaf = new THREE.MeshStandardMaterial({ map: leafTexture(P.palm ? 'palme' : P.leaf), alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.78, metalness: 0 });
+  const leaf = new THREE.MeshStandardMaterial({ map: leafTexture(P.palm ? 'palme' : P.leaf), alphaTest: 0.42, alphaToCoverage: true, vertexColors: true, side: THREE.DoubleSide, roughness: 0.72, metalness: 0 });
   leaf.onBeforeCompile = sh => {
     swayShader(sh, true);
     // Lumière qui traverse les feuilles (vert plus vif à contre-jour)
-    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * vec3(0.05, 0.08, 0.02);');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * vec3(0.07, 0.11, 0.03);');
   };
   leaf.customProgramCacheKey = () => 'maxy-leaf';
   return (MATS[key] = { bark, leaf });
 }
 /** Petit constructeur de maillage : sommets, normales, uv, balancement (aW), triangles. */
 function meshBuf() {
-  const b = { p: [], n: [], uv: [], w: [], i: [] };
-  b.v = (p, n, u, v, sway, ph) => { b.p.push(p.x, p.y, p.z); b.n.push(n.x, n.y, n.z); b.uv.push(u, v); b.w.push(sway, ph); return b.p.length / 3 - 1; };
+  const b = { p: [], n: [], uv: [], w: [], c: [], i: [] };
+  b.v = (p, n, u, v, sway, ph, col = 1) => { b.p.push(p.x, p.y, p.z); b.n.push(n.x, n.y, n.z); b.uv.push(u, v); b.w.push(sway, ph); const c = typeof col === 'number' ? [col, col, col] : col; b.c.push(c[0], c[1], c[2]); return b.p.length / 3 - 1; };
   b.geo = () => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2)); g.setAttribute('aW', new THREE.Float32BufferAttribute(b.w, 2));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2)); g.setAttribute('aW', new THREE.Float32BufferAttribute(b.w, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(b.c, 3));
     g.setIndex(b.i); g.computeBoundingBox(); g.computeBoundingSphere();
     return g;
   };
@@ -1421,7 +1426,7 @@ function treeGeometry(t) {
       for (let j = 0; j <= sides; j++) {
         const a = (j / sides) * Math.PI * 2, n = new THREE.Vector3().addScaledVector(nx, Math.cos(a)).addScaledVector(ny, Math.sin(a));
         const p = pts[k].clone().addScaledVector(n, rads[k]);
-        bark.v(p, n, j / sides * Math.max(1, Math.round(rads[k] * 12)), vAcc / 1.2, swayAt(pts[k]), 0);
+        bark.v(p, n, j / sides * Math.max(1, Math.round(rads[k] * 12)), vAcc / 1.2, swayAt(pts[k]), 0, 0.55 + 0.45 * Math.min(1, pts[k].y / (H * 0.25) + 0.25));
       }
       if (k) for (let j = 0; j < sides; j++) {
         const a = base + (k - 1) * (sides + 1) + j, b = a + sides + 1;
@@ -1429,15 +1434,18 @@ function treeGeometry(t) {
       }
     }
   };
-  const tips = [];
+  const tips = []; let crownC = null, crownR = 1;
   const leafQuad = (c, size, n, tilt) => {
     // Un bouquet : deux cartes croisées, orientées au hasard ; normale tournée vers l'extérieur de la couronne (ombrage doux)
     const ph = rnd() * 6.28, rot = new THREE.Quaternion().setFromEuler(new THREE.Euler((rnd() - 0.5) * 1.6 + (tilt || 0), rnd() * 6.28, (rnd() - 0.5) * 1.6));
+    // ombre à l'intérieur de la couronne (les feuilles du dehors sont au soleil) et teinte un peu différente par bouquet
+    const ao = crownC ? Math.min(1, 0.4 + 0.75 * c.distanceTo(crownC) / crownR) : 0.85, hue = 0.88 + rnd() * 0.24;
+    const col = [ao * hue * (0.95 + rnd() * 0.1), ao * (0.92 + rnd() * 0.12), ao * hue * 0.9];
     for (let q = 0; q < 2; q++) {
       const ax = new THREE.Vector3(q ? 0 : 1, 0, q ? 1 : 0).applyQuaternion(rot).multiplyScalar(size / 2), ay = new THREE.Vector3(0, 1, 0).applyQuaternion(rot).multiplyScalar(size / 2);
       const s0 = leaves.p.length / 3, sw = swayAt(c);
-      leaves.v(c.clone().sub(ax).sub(ay), n, 0, 0, sw, ph); leaves.v(c.clone().add(ax).sub(ay), n, 1, 0, sw, ph);
-      leaves.v(c.clone().add(ax).add(ay), n, 1, 1, sw, ph); leaves.v(c.clone().sub(ax).add(ay), n, 0, 1, sw, ph);
+      leaves.v(c.clone().sub(ax).sub(ay), n, 0, 0, sw, ph, col); leaves.v(c.clone().add(ax).sub(ay), n, 1, 0, sw, ph, col);
+      leaves.v(c.clone().add(ax).add(ay), n, 1, 1, sw, ph, col); leaves.v(c.clone().sub(ax).add(ay), n, 0, 1, sw, ph, col);
       leaves.i.push(s0, s0 + 1, s0 + 2, s0, s0 + 2, s0 + 3);
     }
   };
@@ -1489,7 +1497,7 @@ function treeGeometry(t) {
         d.y += P.up * 0.18 - P.droop * 0.22 * depth * (k / nSeg); d.normalize();
         p = p.clone().addScaledVector(d, len / nSeg); pts.push(p); rads.push(rb * (1 - 0.68 * k / nSeg));
       }
-      if (depth === 0) rads[0] *= 1.35;
+      if (depth === 0) { rads[0] *= 1.7; rads[1] *= 1.15; }
       tube(pts, rads, depth === 0 ? P.sides : depth === 1 ? 6 : 4);
       if (depth >= P.depth) { tips.push(pts); return; }
       const kids = P.kids[depth] + (rnd() < 0.4 ? 1 : 0);
@@ -1508,6 +1516,7 @@ function treeGeometry(t) {
     const center = new THREE.Vector3(); let cnt = 0;
     for (const pts of tips) for (const q of pts) { center.add(q); cnt++; }
     center.divideScalar(Math.max(1, cnt)); center.y -= H * 0.08;
+    crownC = center.clone(); crownR = 0.001; for (const pts of tips) crownR = Math.max(crownR, pts[pts.length - 1].distanceTo(center)); crownR += P.leafSize * 0.5;
     for (const pts of tips) {
       for (let k = 0; k < P.leafN; k++) {
         const u = 0.35 + 0.65 * (k / (P.leafN - 1 || 1)), fi = u * (pts.length - 1), i0 = Math.min(pts.length - 2, Math.floor(fi));

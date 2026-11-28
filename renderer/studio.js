@@ -529,7 +529,7 @@ function renderObj3D(box, o) {
   if (o.kind === 'water') {
     const w = o.water = Object.assign(core.defaultWater(), o.water || {});
     html += comp('water', 'globe', 'Eau', `${lbl('Taille (m)', 'water.size', 1)}${num('water.size', w.size, 10)}
-      ${lbl('Détail')}${selectF('water.detail', w.detail, [['bas', 'Bas'], ['moyen', 'Moyen'], ['eleve', 'Élevé'], ['ultra', 'Ultra (PC puissant)']])}
+      ${lbl('Détail')}${selectF('water.detail', 'ultra', [['ultra', 'Realistic Water']])}
       <div class="full in-sub">Vagues</div>
       ${lbl('Vagues')}${check('water.waves', w.waves !== false, 'Activées')}
       ${lbl('Hauteur (m)', 'water.height', 0.02)}${num('water.height', w.height, 0.1)}
