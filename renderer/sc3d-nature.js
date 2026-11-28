@@ -10,8 +10,8 @@ export const WEATHER_NAMES = { clair: 'Ciel clair', nuageux: 'Nuageux', pluie: '
 const WEATHER = {
   clair: { turbidity: 3.2, rayleigh: 2.1, clouds: 0.18, light: 1, waves: 1, fogNear: 260, fogFar: 2300, rain: 0, snow: 0, wind: 1 },
   nuageux: { turbidity: 7, rayleigh: 2, clouds: 0.62, light: 0.62, waves: 1.35, fogNear: 250, fogFar: 1400, rain: 0, snow: 0, wind: 1.3 },
-  pluie: { turbidity: 12, rayleigh: 2.6, clouds: 0.9, light: 0.36, waves: 1.7, fogNear: 60, fogFar: 520, rain: 1, snow: 0, wind: 1.8 },
-  orage: { turbidity: 18, rayleigh: 3.2, clouds: 1, light: 0.2, waves: 2.6, fogNear: 40, fogFar: 330, rain: 1.6, snow: 0, wind: 2.8 },
+  pluie: { turbidity: 12, rayleigh: 2.6, clouds: 0.9, light: 0.46, waves: 1.7, fogNear: 60, fogFar: 520, rain: 1, snow: 0, wind: 1.8 },
+  orage: { turbidity: 18, rayleigh: 3.2, clouds: 1, light: 0.36, waves: 2.6, fogNear: 40, fogFar: 330, rain: 1.6, snow: 0, wind: 2.8 },
   brouillard: { turbidity: 10, rayleigh: 2, clouds: 0.5, light: 0.55, waves: 0.8, fogNear: 6, fogFar: 110, rain: 0, snow: 0, wind: 0.35 },
   neige: { turbidity: 9, rayleigh: 2, clouds: 0.85, light: 0.55, waves: 0.85, fogNear: 50, fogFar: 450, rain: 0, snow: 1, wind: 1.1 }
 };
@@ -53,10 +53,10 @@ function waveSet(w, weatherFactor = 1, wind = null) {
   const sea = seaState(w, weatherFactor);
   const small = CHOP_SHAPE.map(([len, deg], j) => {
     const k = (2 * Math.PI) / len, a = wBase + (deg * Math.PI) / 180;
-    return { dx: Math.sin(a), dz: Math.cos(a), k, A: (0.05 * sea * wK) / k, c: Math.sqrt(9.81 / k) * sp, L: len, ph: PHASE[WAVE_SHAPE.length + j], Q: 0 };
+    return { dx: Math.sin(a), dz: Math.cos(a), k, A: (0.072 * sea * wK) / k, c: Math.sqrt(9.81 / k) * sp, L: len, ph: PHASE[WAVE_SHAPE.length + j], Q: 0 };
   });
   // Somme des pentes « pointues » < 1 : les crêtes se resserrent sans se retourner
-  for (const [list, part] of [[swell, 0.55], [small, 0.4]]) for (const v of list) v.Q = v.A > 0 ? Math.min(1, (chop * part) / (v.k * v.A * list.length)) : 0;
+  for (const [list, part] of [[swell, 0.55], [small, 0.6]]) for (const v of list) v.Q = v.A > 0 ? Math.min(1, (chop * part) / (v.k * v.A * list.length)) : 0;
   return swell.concat(small);
 }
 function displace(waves, x, z, t, out) {
@@ -307,6 +307,12 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   float streaks = smoothstep(0.42, 0.78, f1 * 0.55 + f2 * 0.3 + f3 * 0.15);
   float breakF = smoothstep(0.6 + 0.22 * clamp(uSea - 0.9, 0.0, 1.0), 0.18, vJac + (f1 - 0.5) * 0.25) * smoothstep(0.2, 0.7, uSea);
   float foam = uFoam * clamp(breakF * (0.3 + 0.7 * streaks) + smoothstep(0.85, 1.0, vCrest) * 0.12 * streaks, 0.0, 1.0);
+  float moutK = clamp((uChop - 0.85) * 1.6, 0.0, 1.0);
+  float mout = smoothstep(0.78 - 0.16 * moutK, 0.92 - 0.12 * moutK, mxNoise(fp * 0.09 + vec2(uTime * 0.03, 0.0)) * 0.6 + mix(0.5, mxNoise(fp * 0.35 - uTime * 0.05), 1.0 - smoothstep(0.2, 0.6, px)) * 0.4)
+    * smoothstep(0.1, 0.7, vCrest) * moutK;
+  foam = max(foam, uFoam * mout * (0.45 + 0.55 * streaks));
+  // mer forte : traînées d'écume étirées par le vent sur toute la surface
+  foam = max(foam, uFoam * smoothstep(1.4, 2.4, uSea) * smoothstep(0.55, 0.85, streaks) * 0.55);
   float wake = 0.0;
   for (int i = 0; i < 24; i++) {
     float age = uTime - uTrail[i].z;
@@ -322,7 +328,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     float lace = smoothstep(0.35, 0.65, f1 * 0.5 + f2 * 0.3 + f3 * 0.2 + surge * 0.15);
     foam = max(foam, uFoam * band * (0.45 + 0.55 * lace) * step(-0.05, depthW));
   }
-  diffuseColor.rgb = mix(diffuseColor.rgb * 0.45, vec3(0.93, 0.96, 0.97), foam);`)
+  diffuseColor.rgb = mix(diffuseColor.rgb * 0.45, vec3(0.95, 0.97, 0.98), foam);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
   // nappes de calme (vent plus faible par endroits) : bandes plus lisses qui reflètent mieux le ciel
@@ -331,7 +337,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition), fpx = length(fwidth(vWorldWater.xz));
-    float dk = uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.5);
+    float dk = 1.35 * uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.5);
     vec2 sl = mxDetail(vWorldWater.xz, uTime, vd, fpx) * dk + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0) * (1.0 - smoothstep(0.015, 0.05, fpx));
     // Anti-scintillement : la variation de la normale d'un pixel à l'autre (et le détail retiré) devient de la rugosité
     vec3 nv = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
@@ -350,8 +356,9 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     // Lumière qui entre dans l'eau, s'y diffuse et ressort : bleu-vert profond quand on regarde vers le bas, presque rien en rasant
     vec3 wn2 = inverseTransformDirection(normal, viewMatrix);
     float facing = clamp(dot(V, wn2), 0.0, 1.0);
-    vec3 diffus = mix(vec3(0.004, 0.045, 0.13), uShallow * 0.4, 0.2 + 0.35 * thin);
+    vec3 diffus = mix(vec3(0.0, 0.06, 0.11), uShallow * 0.45, 0.2 + 0.4 * thin);
     totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK) * (1.0 - foam);
+    totalEmissiveRadiance += vec3(0.16, 0.18, 0.2) * foam * (0.35 + 0.65 * uSunK);   // l'écume diffuse la lumière du ciel : blanche même par temps gris
   }`)
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
   #if defined( RE_IndirectSpecular )
@@ -366,7 +373,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-9';
+  mat.customProgramCacheKey = () => 'maxy-water-10';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -848,8 +855,8 @@ function makeVolClouds() {
         float cl = smoothstep(1.0 - uCover, 1.0 - uCover + 0.35, wm);
         if (cl <= 0.0) return 0.0;
         // cumulus : dessous plat, sommet en dôme (plus haut au centre du nuage qu'au bord), plus large que haut
-        float topF = mix(0.12, 1.0, pow(cl, 1.5) * mix(0.55 + 0.45 * wm, 1.0, uCover * uCover));
-        float prof = smoothstep(0.0, 0.05, hf) * (1.0 - smoothstep(topF * 0.4, topF, hf));
+        float topF = mix(0.15, 1.0, sqrt(cl) * mix(0.6 + 0.4 * wm, 1.0, uCover * uCover));   // dôme arrondi, pas de pointe
+        float prof = smoothstep(0.0, 0.05, hf) * (1.0 - smoothstep(topF * 0.55, topF, hf));
         float n3 = clamp((texture(uNoise, q / 900.0 + vec3(0.0, hf * 0.1, 0.0)).r - 0.5) / 0.34, 0.0, 1.0);
         float d = cl * prof - (1.0 - n3) * (0.35 + 0.35 * (1.0 - cl)) * (1.0 - hf * 0.3);
         if (d <= 0.0) return 0.0;
