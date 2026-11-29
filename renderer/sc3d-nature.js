@@ -8,8 +8,8 @@ import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 export const WEATHER_NAMES = { clair: 'Ciel clair', nuageux: 'Nuageux', pluie: 'Pluie', orage: 'Orage', brouillard: 'Brouillard', neige: 'Neige' };
 // Réglages de chaque météo : trouble de l'air, couverture nuageuse, lumière, force des vagues, brouillard, précipitations
 const WEATHER = {
-  clair: { turbidity: 3.2, rayleigh: 2.1, clouds: 0.18, light: 1, waves: 1, fogNear: 260, fogFar: 2300, rain: 0, snow: 0, wind: 1 },
-  nuageux: { turbidity: 7, rayleigh: 2, clouds: 0.62, light: 0.62, waves: 1.35, fogNear: 250, fogFar: 1400, rain: 0, snow: 0, wind: 1.3 },
+  clair: { turbidity: 3.2, rayleigh: 2.1, clouds: 0.18, light: 1, waves: 1, fogNear: 800, fogFar: 24000, rain: 0, snow: 0, wind: 1 },
+  nuageux: { turbidity: 7, rayleigh: 2, clouds: 0.62, light: 0.62, waves: 1.35, fogNear: 500, fogFar: 13000, rain: 0, snow: 0, wind: 1.3 },
   pluie: { turbidity: 12, rayleigh: 2.6, clouds: 0.9, light: 0.46, waves: 1.7, fogNear: 60, fogFar: 520, rain: 1, snow: 0, wind: 1.8 },
   orage: { turbidity: 18, rayleigh: 3.2, clouds: 1, light: 0.36, waves: 2.6, fogNear: 40, fogFar: 330, rain: 1.6, snow: 0, wind: 2.8 },
   brouillard: { turbidity: 10, rayleigh: 2, clouds: 0.5, light: 0.55, waves: 0.8, fogNear: 6, fogFar: 110, rain: 0, snow: 0, wind: 0.35 },
@@ -213,6 +213,7 @@ export function buildWater(def) {
     uChop: { value: 1 },
     uSea: { value: 1 },
     uDetO: { value: new THREE.Vector4() }, uDetO2: { value: new THREE.Vector2() }, uDetO3: { value: new THREE.Vector4() }, ...CSH,
+    uSunCol: { value: new THREE.Color(1, 0.95, 0.85) }, uSlope2: { value: 0.04 },
     uDetail: { value: detailTexture() },
     uRefl: { value: null },
     uReflMat: { value: new THREE.Matrix4() },
@@ -239,7 +240,7 @@ export function buildWater(def) {
       .replace('#include <begin_vertex>', 'vec3 transformed = gp + waveD; vWorldWater = wp0 + waveD;');
     sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying float vJac; varying vec3 vWorldWater; varying vec2 vLocalW;
 uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop; uniform float uSea; uniform float uHalf;
-uniform vec4 uDetO3; uniform vec4 uDetO; uniform vec2 uDetO2; uniform vec2 uWindDir; uniform sampler2D uTerr; uniform float uTerrOn; uniform mat4 uTerrInv; uniform vec4 uTerrInfo; uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
+uniform vec3 uSunCol; uniform float uSlope2; uniform vec4 uDetO3; uniform vec4 uDetO; uniform vec2 uDetO2; uniform vec2 uWindDir; uniform sampler2D uTerr; uniform float uTerrOn; uniform mat4 uTerrInv; uniform vec4 uTerrInfo; uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
 // Gouttes de pluie : un cercle qui s'ouvre dans chaque case de 0,6 m, à un moment au hasard
 precision highp sampler3D;
 uniform sampler3D uCsNoise; uniform float uCsOn; uniform float uCsCover; uniform float uCsBase; uniform vec3 uCsSun; uniform vec3 uCsShift;
@@ -378,7 +379,18 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     float facing = clamp(dot(V, wn2), 0.0, 1.0);
     vec3 diffus = mix(vec3(0.0, 0.085, 0.16), uShallow * 0.45, 0.2 + 0.4 * thin);
     totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK * mxOmbre) * (1.0 - foam) * (0.55 + 0.45 * mxOmbre);
-    totalEmissiveRadiance += vec3(0.16, 0.18, 0.2) * foam * (0.35 + 0.65 * uSunK);   // l'écume diffuse la lumière du ciel : blanche même par temps gris
+    totalEmissiveRadiance += vec3(0.16, 0.18, 0.2) * foam * (0.35 + 0.65 * uSunK);
+    // Reflet du soleil vu de loin / de haut : la mer est faite de millions de petites facettes (pentes de Cox-Munk selon le vent),
+    // le soleil s'y reflète en une grande traînée scintillante
+    {
+      vec3 Hs = normalize(V + uSunDir);
+      float ch = max(Hs.y, 0.05), t2 = (1.0 - ch * ch) / (ch * ch);
+      float pg = exp(-t2 / uSlope2) / (3.14159 * uSlope2 * ch * ch * ch * ch);
+      float fr = 0.02 + 0.98 * pow(1.0 - max(dot(V, Hs), 0.0), 5.0);
+      float glit = pg * fr / (4.0 * max(V.y, 0.06)) * step(0.0, uSunDir.y);
+      float loin = smoothstep(40.0, 400.0, length(vViewPosition));
+      totalEmissiveRadiance += uSunCol * min(glit, 40.0) * uSunK * mxOmbre * (1.0 - foam) * loin * 0.55;
+    }   // l'écume diffuse la lumière du ciel : blanche même par temps gris
   }`)
       .replace('#include <opaque_fragment>', `if (!gl_FrontFacing) {
     vec3 Vd = normalize(vWorldWater - cameraPosition);
@@ -404,7 +416,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-12';
+  mat.customProgramCacheKey = () => 'maxy-water-13';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -1141,7 +1153,9 @@ function updateSky(world) {
   if (!envFog) {
     if (W.fogFar > 0) {
       if (!(world.scene.fog instanceof THREE.Fog)) world.scene.fog = new THREE.Fog(fc, W.fogNear, W.fogFar);
-      world.scene.fog.color.copy(fc); world.scene.fog.near = W.fogNear; world.scene.fog.far = W.fogFar;
+      // visibilité de la météo, sans dépasser la distance d'affichage de la caméra (pas de bord du monde visible)
+      const far = Math.min(W.fogFar, (world.camFar || 1e9) * 0.85);
+      world.scene.fog.color.copy(fc); world.scene.fog.near = Math.min(W.fogNear, far * 0.25); world.scene.fog.far = far;
     } else world.scene.fog = null;
   }
   world.rain.visible = W.rain > 0; world.snow.visible = W.snow > 0;
@@ -1155,6 +1169,7 @@ function updateSky(world) {
     u.uSunK.value = dayK * W.light;
     u.uChop.value = (0.8 + 0.4 * W.waves) * Math.min(1.5, Math.max(0.5, Math.sqrt(N.wind.speed / 7)));
     u.uWindDir.value.set(Math.sin(N.wind.dir), Math.cos(N.wind.dir));
+    u.uSunCol.value.copy(warm); u.uSlope2.value = 0.003 + 0.00512 * Math.min(25, N.wind.speed);   // Cox et Munk (1954)
   }
   N.dayK = dayK; N.sun = sun; FLORA_SUN.value = dayK * W.light;
 }
@@ -1230,6 +1245,7 @@ export function updateNature(world, dt, { camera = null, renderer = null, playin
   world.vol.material.uniforms.uTime.value = world.waterTime;
   { const vu = world.vol.material.uniforms; CSH.uCsShift.value.set(vu.uOrigin.value.x + vu.uWind.value.x * world.waterTime, 0, vu.uOrigin.value.z + vu.uWind.value.y * world.waterTime); }
   if (camera && world.skyRoot) { camera.getWorldPosition(world.skyRoot.position); world.skyRoot.updateMatrixWorld(true); }
+  if (camera && camera.isPerspectiveCamera) world.camFar = camera.far;
   updateSky(world);
   // Rafales : le vent varie doucement (arbres, pluie, neige)
   const tw = world.waterTime;
