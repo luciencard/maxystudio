@@ -321,7 +321,7 @@
   }
   requestAnimationFrame(frame);
   // Pas à pas depuis l'éditeur (bouton « Image suivante »)
-  W.stepOnce = () => { if (W.world) { simulate(1 / 30); render(); } };
+  W.stepOnce = (dt = 1 / 30) => { if (W.world) { simulate(dt); render(); } };   // aussi pour enregistrer une vidéo image par image
 
   // ---------- API pour les scripts JavaScript (maxyjs.js) ----------
   W.api = {

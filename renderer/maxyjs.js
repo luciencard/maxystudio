@@ -253,6 +253,8 @@ function call(inst, fn, ...a) {
     if (r && typeof r.then === 'function') r.catch(e => fail(inst, fn + '()', e));
   } catch (e) { fail(inst, fn + '()', e); }
 }
+/** Avance les scripts d'une image (enregistrement vidéo image par image, jeu en pause). */
+window.__maxyStep = dt => { if (!state) return; state.dt = dt; state.frame++; for (const i of state.list) call(i, 'update', dt); pressed.clear(); };
 function tick(now) {
   if (!state || state.id !== session) return;
   requestAnimationFrame(tick);
