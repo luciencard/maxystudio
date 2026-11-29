@@ -1670,7 +1670,7 @@ float tH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float tN(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(tH(i), tH(i + vec2(1, 0)), u.x), mix(tH(i + vec2(0, 1)), tH(i + vec2(1, 1)), u.x), u.y); }
 float tF(vec2 p) { return tN(p) * 0.55 + tN(p * 2.07 + 5.3) * 0.3 + tN(p * 4.3 + 1.7) * 0.15; }
-float mxBump; float mxWet; float mxFilm;
+float mxBump; float mxWet; float mxFilm; float mxGlint;
 ` + sh.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
   {
@@ -1684,14 +1684,28 @@ float mxBump; float mxWet; float mxFilm;
     // Herbe : taches sèches et plus sombres, brins
     c = mix(c, c * vec3(1.2, 1.08, 0.62), grass * smoothstep(0.5, 0.78, n2) * 0.55);
     c *= 1.0 - grass * (0.22 * (1.0 - n3) + 0.2 * (n4 - 0.5));
-    // Sable : rides du vent, grains
-    float rip = sin(dot(P.xz, vec2(0.83, 0.56)) * 4.2 + n2 * 7.0) * kM;
-    c *= 1.0 + sand * (rip * 0.03 + (n4 - 0.5) * 0.1 + (n3 - 0.5) * 0.05);
+    // Sable : rides du vent (profil dissymétrique : pente douce au vent, raide sous le vent), grandes rides, grains de couleur, débris
+    vec2 dW = vec2(0.83, 0.56);
+    float wv = (tN(P.xz * 0.9) - 0.5) * 1.6 + (tN(P.xz * 3.1) - 0.5) * 0.35;
+    float fr1 = fract(dot(P.xz, dW) * 9.5 + wv * 2.2), fr2 = fract(dot(P.xz, vec2(0.7, 0.71)) * 1.7 + wv * 0.8 + n2 * 2.0);
+    float r1 = (fr1 < 0.78 ? fr1 / 0.78 : (1.0 - fr1) / 0.22), r2 = (fr2 < 0.7 ? fr2 / 0.7 : (1.0 - fr2) / 0.3);
+    r1 = r1 * r1 * (3.0 - 2.0 * r1) * kF; r2 = r2 * r2 * (3.0 - 2.0 * r2) * kM;
+    float rip = (r1 - 0.5) * 0.6 + (r2 - 0.5);
+    float grainS = tH(floor(P.xz * 140.0)), grainM = tH(floor(P.xz * 37.0) + 7.0);
+    vec3 sc = c * (0.93 + 0.14 * n2);
+    sc *= 1.0 - (1.0 - r1) * 0.07 * kF - (1.0 - r2) * 0.06 * kM;                    // creux des rides : grains lourds, plus sombres
+    sc = mix(sc, sc * vec3(0.55, 0.5, 0.46), step(0.93, grainS) * kF * 0.8);        // grains sombres (minéraux)
+    sc = mix(sc, vec3(0.97, 0.95, 0.9), step(0.95, grainM) * kF * 0.55);            // grains clairs (quartz, coquillages)
+    sc = mix(sc, sc * vec3(1.06, 1.0, 0.92), smoothstep(0.55, 0.8, n1) * 0.4);      // plaques plus claires / plus dorées
+    float debris = step(0.985, tH(floor(P.xz * 9.0) + 3.0)) * step(length(fract(P.xz * 9.0) - 0.5), 0.18) * kF;
+    sc = mix(sc, vec3(0.93, 0.86, 0.8), debris * 0.85);                               // éclats de coquillages
+    c = mix(c, sc, sand);
+    mxGlint = sand * step(0.975, grainS) * kF;
     // Roche : strates, fissures
     float strata = sin(P.y * 2.6 + n2 * 5.0 + n3 * 1.2);
     c *= 1.0 + rock * (strata * 0.07 + (n3 - 0.5) * 0.4 + (n4 - 0.5) * 0.18);
     c = mix(c, c * vec3(0.9, 0.95, 1.08), snow * 0.5);
-    mxBump = sand * (rip * 0.012 + n4 * 0.006) + rock * (n3 * 0.09 + strata * 0.02 + n4 * 0.02) + grass * (n4 * 0.02 + n3 * 0.025) + snow * n3 * 0.015;
+    mxBump = sand * (rip * 0.018 + n4 * 0.003 + debris * 0.004) + rock * (n3 * 0.09 + strata * 0.02 + n4 * 0.02) + grass * (n4 * 0.02 + n3 * 0.025) + snow * n3 * 0.015;
     // Bord de mer : la vague monte sur la plage (écume blanche devant), mouille le sable, puis redescend
     mxWet = 0.0; mxFilm = 0.0;
     if (uShoreOn > 0.5) {
@@ -1729,6 +1743,7 @@ float mxBump; float mxWet; float mxFilm;
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n  { float om = ombreNuage(vTW); reflectedLight.directDiffuse *= om; reflectedLight.directSpecular *= om; }')
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   roughnessFactor = mix(roughnessFactor, 0.32, mxWet * 0.8);
+  roughnessFactor = mix(roughnessFactor, 0.25, mxGlint);   // grains de quartz qui brillent au soleil
   roughnessFactor = mix(roughnessFactor, 0.06, mxFilm);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
@@ -1741,6 +1756,6 @@ float mxBump; float mxWet; float mxFilm;
     normal = normalize(mix(normalize(abs(det) * normal - grad), normal, mxFilm * 0.8));
   }`);
   };
-  mat.customProgramCacheKey = () => 'maxy-terrain-1';
+  mat.customProgramCacheKey = () => 'maxy-terrain-2';
   return mat;
 }
