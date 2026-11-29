@@ -227,7 +227,7 @@ export function buildWater(def) {
   };
   const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(w.deep), roughness: 0.05, metalness: 0, ior: 1.333, specularIntensity: 1, envMapIntensity: 1,
-    transparent: true, opacity: +w.opacity || 1, side: THREE.FrontSide
+    transparent: true, opacity: +w.opacity || 1, side: THREE.DoubleSide
   });
   mat.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, uniforms);
@@ -311,7 +311,8 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   float mout = smoothstep(0.78 - 0.16 * moutK, 0.92 - 0.12 * moutK, mxNoise(fp * 0.09 + vec2(uTime * 0.03, 0.0)) * 0.6 + mix(0.5, mxNoise(fp * 0.35 - uTime * 0.05), 1.0 - smoothstep(0.2, 0.6, px)) * 0.4)
     * smoothstep(0.1, 0.7, vCrest) * moutK;
   foam = max(foam, uFoam * mout * (0.45 + 0.55 * streaks));
-  // mer forte : traînées d'écume étirées par le vent sur toute la surface
+  // mer forte : les crêtes déferlent (blanc), et traînées d'écume étirées par le vent sur toute la surface
+  foam = max(foam, uFoam * smoothstep(0.45, 0.88, vCrest + (f2 - 0.5) * 0.3) * smoothstep(1.2, 2.2, uSea) * (0.55 + 0.45 * streaks));
   foam = max(foam, uFoam * smoothstep(1.4, 2.4, uSea) * smoothstep(0.55, 0.85, streaks) * 0.55);
   float wake = 0.0;
   for (int i = 0; i < 24; i++) {
@@ -360,6 +361,15 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK) * (1.0 - foam);
     totalEmissiveRadiance += vec3(0.16, 0.18, 0.2) * foam * (0.35 + 0.65 * uSunK);   // l'écume diffuse la lumière du ciel : blanche même par temps gris
   }`)
+      .replace('#include <opaque_fragment>', `if (!gl_FrontFacing) {
+    vec3 Vd = normalize(vWorldWater - cameraPosition);
+    float up = clamp(Vd.y, 0.0, 1.0);
+    vec3 ciel = vec3(0.62, 0.84, 0.92) * (0.2 + 0.8 * uSunK), fond = vec3(0.02, 0.15, 0.18) * (0.15 + 0.85 * uSunK);
+    outgoingLight = mix(fond, ciel, smoothstep(0.66, 0.82, up + (mxNoise(vWorldWater.xz * 0.8 + uTime * 0.4) - 0.5) * 0.06))
+      + vec3(1.0, 0.95, 0.8) * pow(max(dot(Vd, uSunDir), 0.0), 40.0) * uSunK * 2.5;
+    diffuseColor.a = 0.97;
+  }
+  #include <opaque_fragment>`)
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
   #if defined( RE_IndirectSpecular )
   if (uReflOn > 0.5) {
@@ -373,7 +383,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-10';
+  mat.customProgramCacheKey = () => 'maxy-water-11';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -880,7 +890,7 @@ function makeVolClouds() {
         for (int i = 0; i < 160; i++) {
           if (float(i) >= uSteps || t > t1) break;
           vec3 p = ro + rd * t;
-          gFar = 1.0 - smoothstep(1500.0, 6000.0, t);   // au loin, pas de détail plus fin qu'un pixel (pas de grain)
+          gFar = 1.0 - smoothstep(4000.0, 12000.0, t);   // au loin, pas de détail plus fin qu'un pixel (pas de grain)
           float d = dens(p, true);
           // Entrée dans un nuage après un grand pas : on recule et on avance finement (pas de rayures)
           bool back = d > 0.002 && fineLeft <= 0.0 && dt > 30.0 && t > t0 + dt;
@@ -922,7 +932,7 @@ function makeVolClouds() {
     vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
     fragmentShader: `uniform sampler2D uCol; uniform sampler2D uDst; uniform vec2 uRes; uniform mat4 projectionMatrix; varying vec3 vW;
       void main(){
-        vec2 uv = gl_FragCoord.xy / uRes, o = 0.6 / max(uRes, vec2(1.0));
+        vec2 uv = gl_FragCoord.xy / uRes, o = 0.35 / max(uRes, vec2(1.0));
         vec4 c = texture2D(uCol, uv) * 0.4 + (texture2D(uCol, uv + vec2(o.x, o.y)) + texture2D(uCol, uv + vec2(-o.x, o.y)) + texture2D(uCol, uv + vec2(o.x, -o.y)) + texture2D(uCol, uv + vec2(-o.x, -o.y))) * 0.15;
         if (c.a < 0.004) discard;
         float dist = texture2D(uDst, uv).r;
@@ -1122,7 +1132,7 @@ function updateSky(world) {
     u.uChop.value = (0.8 + 0.4 * W.waves) * Math.min(1.5, Math.max(0.5, Math.sqrt(N.wind.speed / 7)));
     u.uWindDir.value.set(Math.sin(N.wind.dir), Math.cos(N.wind.dir));
   }
-  N.dayK = dayK; N.sun = sun;
+  N.dayK = dayK; N.sun = sun; FLORA_SUN.value = dayK * W.light;
 }
 
 // Gouttes placées dans le monde (elles défilent quand on avance) et ramenées autour de la caméra quand elles en sortent
@@ -1202,6 +1212,16 @@ export function updateNature(world, dt, { camera = null, renderer = null, playin
   const gw = { x: N.wind.x * N.gust, z: N.wind.z * N.gust };
   FLORA.uWind.value.set(gw.x, gw.z, Math.min(3, N.wind.speed * N.gust / 7));
   updatePrecip(world.rain, camera, dt, W.rain || 1, gw);
+  if (W.waves >= 1.6 && camera) {
+    world.sprayT = (world.sprayT || 0) - dt;
+    if (world.sprayT <= 0) {
+      world.sprayT = 0.09;
+      const a = Math.random() * Math.PI * 2, r = 12 + Math.random() * 110, x = camera.position.x + Math.cos(a) * r, z = camera.position.z + Math.sin(a) * r;
+      const hit = waterAt(world, x, z), st = hit && hit.water.userData.water;
+      if (st && hit.height - hit.water.getWorldPosition(_o).y > Math.max(0.3, (+st.def.height || 1) * st.factor * 0.28)) spray(world, x, hit.height, z, gw.x * 1.4, gw.z * 1.4, 1.8);
+    }
+  }
+  sousLEau(world, camera, N);
   updatePrecip(world.snow, camera, dt, 1, gw);
   if (renderer) {
     renderer.toneMappingExposure = 0.42 + 0.18 * (N.dayK ?? 1);
@@ -1229,6 +1249,28 @@ export function updateNature(world, dt, { camera = null, renderer = null, playin
   }
 }
 
+/** Caméra sous la surface : brume bleu-vert qui s'épaissit avec la profondeur, pluie cachée. */
+function sousLEau(world, camera, N) {
+  const hit = camera && waterAt(world, camera.position.x, camera.position.z);
+  const under = !!(hit && camera.position.y < hit.height - 0.08);
+  world.underwater = under;
+  if (under) {
+    if (!world.uwFog) world.uwFog = new THREE.Fog(0x0b3a44, 0.5, 42);
+    if (world.scene.fog !== world.uwFog) { world.uwSaved = world.scene.fog; world.scene.fog = world.uwFog; }
+    const depth = hit.height - camera.position.y, k = (0.12 + 0.88 * (N.dayK ?? 1)) * Math.exp(-depth / 45);
+    world.uwFog.color.setRGB(0.03 * k, 0.24 * k, 0.28 * k); world.uwFog.near = 0.3; world.uwFog.far = Math.max(16, 48 - depth * 0.4);   // (la météo réécrit la brume à chaque image)
+    world.rain.visible = world.snow.visible = false;
+    // sous l'eau on ne voit pas le ciel au loin : fond de la couleur de l'eau
+    if (world.skyRoot) world.skyRoot.visible = false;
+    if (!world.uwBg) world.uwBg = new THREE.Color();
+    world.uwBg.copy(world.uwFog.color); world.scene.background = world.uwBg;
+  } else if (world.uwFog && world.scene.fog === world.uwFog) {
+    world.scene.fog = world.uwSaved || null;
+    if (world.skyRoot) world.skyRoot.visible = true;
+    if (world.scene.background === world.uwBg) world.scene.background = null;
+  }
+}
+export function isUnderwater(world) { return !!(world && world.underwater); }
 export function setWeather(world, w) {
   if (!world.nature || !WEATHER[w]) return false;
   world.nature.nat.weather = w; updateSky(world);
@@ -1296,6 +1338,7 @@ function updateSeabed(world) {
   SHORE.uTerrInfo.value.set(+t.size || 60, n - 1, e[13], Math.hypot(e[4], e[5], e[6]));
   SHORE.uTerrOn.value = SHORE.uTerr.value ? 1 : 0;
 }
+export const FLORA_SUN = { value: 1 };
 export const FLORA = {
   uTime: { value: 0 }, uWind: { value: new THREE.Vector3(1.2, 1.2, 0.35) },
   uShoreOn: { value: 0 }, uShoreLevel: { value: 0 }, uShoreRun: { value: 0.5 }
@@ -1566,10 +1609,10 @@ export function buildTree(t) {
 export function terrainMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
   mat.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, { uFTime: FLORA.uTime, uShoreOn: FLORA.uShoreOn, uShoreLevel: FLORA.uShoreLevel, uShoreRun: FLORA.uShoreRun });
+    Object.assign(sh.uniforms, { uFTime: FLORA.uTime, uShoreOn: FLORA.uShoreOn, uShoreLevel: FLORA.uShoreLevel, uShoreRun: FLORA.uShoreRun, uSunK: FLORA_SUN });
     sh.vertexShader = 'attribute vec3 aMat; varying vec3 vMat; varying vec3 vTW;\n' + sh.vertexShader
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vMat = aMat; vTW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    sh.fragmentShader = `varying vec3 vMat; varying vec3 vTW; uniform float uFTime; uniform float uShoreOn; uniform float uShoreLevel; uniform float uShoreRun;
+    sh.fragmentShader = `varying vec3 vMat; varying vec3 vTW; uniform float uFTime; uniform float uShoreOn; uniform float uShoreLevel; uniform float uShoreRun; uniform float uSunK; float mxCaus;
 float tH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float tN(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(tH(i), tH(i + vec2(1, 0)), u.x), mix(tH(i + vec2(0, 1)), tH(i + vec2(1, 1)), u.x), u.y); }
@@ -1619,8 +1662,17 @@ float mxBump; float mxWet; float mxFilm;
         mxWet = max(mxWet, foam * 0.3);
       }
     }
+    mxCaus = 0.0;
+    if (uShoreOn > 0.5 && P.y < uShoreLevel - 0.15) {
+      float dpt = uShoreLevel - P.y;
+      vec2 cp = P.xz * 0.7;
+      float c1 = tN(cp + vec2(uFTime * 0.45, uFTime * 0.25)), c2 = tN(cp * 1.31 - vec2(uFTime * 0.32, -uFTime * 0.38));
+      mxCaus = pow(1.0 - abs(c1 - c2), 9.0) * exp(-dpt / 14.0) * smoothstep(0.15, 1.2, dpt) * kM;
+      c *= mix(vec3(0.82, 0.92, 0.92), vec3(0.32, 0.6, 0.66), smoothstep(0.5, 18.0, dpt));   // la lumière rouge disparaît avec la profondeur
+    }
     diffuseColor.rgb = c;
   }`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += vec3(0.95, 1.0, 0.9) * mxCaus * 0.55 * uSunK;')
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   roughnessFactor = mix(roughnessFactor, 0.32, mxWet * 0.8);
   roughnessFactor = mix(roughnessFactor, 0.06, mxFilm);`)
