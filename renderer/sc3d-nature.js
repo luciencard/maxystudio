@@ -86,7 +86,7 @@ function rippleHeight(ripples, x, z, t) {
 const GRIDS = {};
 function polarGrid(seg) {
   if (GRIDS[seg]) return GRIDS[seg];
-  const g = 1 + (2 * Math.PI) / seg, R = 6000;
+  const g = 1 + (2 * Math.PI) / seg, R = 150000;   // jusqu'à l'horizon, même vu d'avion
   const radii = [0];
   for (let r = 0.1; r < R; r *= g) radii.push(r);
   radii.push(R);
@@ -212,7 +212,7 @@ export function buildWater(def) {
     uSunK: { value: 1 },
     uChop: { value: 1 },
     uSea: { value: 1 },
-    uDetO: { value: new THREE.Vector4() }, uDetO2: { value: new THREE.Vector2() },
+    uDetO: { value: new THREE.Vector4() }, uDetO2: { value: new THREE.Vector2() }, uDetO3: { value: new THREE.Vector4() }, ...CSH,
     uDetail: { value: detailTexture() },
     uRefl: { value: null },
     uReflMat: { value: new THREE.Matrix4() },
@@ -239,8 +239,19 @@ export function buildWater(def) {
       .replace('#include <begin_vertex>', 'vec3 transformed = gp + waveD; vWorldWater = wp0 + waveD;');
     sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying float vJac; varying vec3 vWorldWater; varying vec2 vLocalW;
 uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop; uniform float uSea; uniform float uHalf;
-uniform vec4 uDetO; uniform vec2 uDetO2; uniform vec2 uWindDir; uniform sampler2D uTerr; uniform float uTerrOn; uniform mat4 uTerrInv; uniform vec4 uTerrInfo; uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
+uniform vec4 uDetO3; uniform vec4 uDetO; uniform vec2 uDetO2; uniform vec2 uWindDir; uniform sampler2D uTerr; uniform float uTerrOn; uniform mat4 uTerrInv; uniform vec4 uTerrInfo; uniform sampler2D uDetail; uniform sampler2D uRefl; uniform mat4 uReflMat; uniform float uReflOn; uniform float uLevel;
 // Gouttes de pluie : un cercle qui s'ouvre dans chaque case de 0,6 m, à un moment au hasard
+precision highp sampler3D;
+uniform sampler3D uCsNoise; uniform float uCsOn; uniform float uCsCover; uniform float uCsBase; uniform vec3 uCsSun; uniform vec3 uCsShift;
+// Ombre des nuages en volume : le point de la couche de nuages au-dessus, dans la direction du soleil
+float ombreNuage(vec3 w) {
+  if (uCsOn < 0.5) return 1.0;
+  vec3 p = w + uCsSun * ((uCsBase - w.y) / max(uCsSun.y, 0.12));
+  vec2 q = p.xz + uCsShift.xz;
+  float wm = clamp((texture(uCsNoise, vec3(q / 2500.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0) * 0.75 + clamp((texture(uCsNoise, vec3(q / 900.0, 0.71)).r - 0.5) / 0.34, 0.0, 1.0) * 0.25;
+  return 1.0 - 0.62 * smoothstep(1.0 - uCsCover + 0.05, 1.0 - uCsCover + 0.3, wm);
+}
+float mxOmbre;
 float mxH2(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15743.123); }
 vec2 mxRain(vec2 p, float t) {
   vec2 s = vec2(0.0);
@@ -271,6 +282,13 @@ vec2 mxDetail(vec2 p, float t, float vd, float fp) {
   vec2 e = texture2D(uDetail, q.yx / 61.0 + uDetO.zw * 0.044 + vec2(t * 0.006, -t * 0.004)).rg - 0.5;
   float we = 0.55 * smoothstep(30.0, 300.0, vd);
   mxLost += we * (1.0 - ke);
+  // très loin / très haut : grandes rides du vent (260 m) et nappes (1,1 km), filtrées comme le reste
+  float kf = 1.0 - smoothstep(4.0, 16.0, fp), kg = 1.0 - smoothstep(18.0, 70.0, fp);
+  vec2 f2d = texture2D(uDetail, p / 260.0 + uDetO3.xy + vec2(t * 0.0015, t * 0.001)).rg - 0.5;
+  vec2 g2d = texture2D(uDetail, q.yx / 1100.0 + uDetO3.zw + vec2(-t * 0.0004, t * 0.0006)).rg - 0.5;
+  float wf = 0.45 * smoothstep(150.0, 1500.0, vd), wg = 0.3 * smoothstep(900.0, 6000.0, vd);
+  mxLost += wf * (1.0 - kf) + wg * (1.0 - kg);
+  e = e * we * ke + f2d * wf * kf + g2d * wg * kg; we = 1.0; ke = 1.0;
   return a * 0.55 * ka + b * wb * kb + c.yx * wc * kc + e * we * ke;
 }
 // Profondeur sous la surface (fond = premier terrain de la scène) : grande si pas de terrain
@@ -294,6 +312,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   float shallow = 1.0 - smoothstep(0.0, 3.0, depthW);
   diffuseColor.rgb = mix(diffuseColor.rgb, uShallow * 1.4 + vec3(0.0, 0.05, 0.04), shallow * 0.85);
   diffuseColor.a *= mix(1.0, 0.35, pow(shallow, 1.5));
+  mxOmbre = ombreNuage(vWorldWater);
   // Crêtes plus claires (la lumière traverse l'eau)
   float crest = smoothstep(0.15, 0.95, vCrest);
   float near = 1.0 - smoothstep(60.0, 450.0, length(vViewPosition));
@@ -309,7 +328,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   float foam = uFoam * clamp(breakF * (0.3 + 0.7 * streaks) + smoothstep(0.85, 1.0, vCrest) * 0.12 * streaks, 0.0, 1.0);
   float moutK = clamp((uChop - 0.85) * 1.6, 0.0, 1.0);
   float mout = smoothstep(0.78 - 0.16 * moutK, 0.92 - 0.12 * moutK, mxNoise(fp * 0.09 + vec2(uTime * 0.03, 0.0)) * 0.6 + mix(0.5, mxNoise(fp * 0.35 - uTime * 0.05), 1.0 - smoothstep(0.2, 0.6, px)) * 0.4)
-    * smoothstep(0.1, 0.7, vCrest) * moutK;
+    * smoothstep(0.1, 0.7, vCrest) * moutK * (1.0 - smoothstep(0.25, 1.1, px));
   foam = max(foam, uFoam * mout * (0.45 + 0.55 * streaks));
   // mer forte : les crêtes déferlent (blanc), et traînées d'écume étirées par le vent sur toute la surface
   foam = max(foam, uFoam * smoothstep(0.45, 0.88, vCrest + (f2 - 0.5) * 0.3) * smoothstep(1.2, 2.2, uSea) * (0.55 + 0.45 * streaks));
@@ -333,12 +352,12 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   // Au loin, les vagues trop petites pour être vues rendent le reflet plus flou (comme une vraie mer vers l'horizon)
   // nappes de calme (vent plus faible par endroits) : bandes plus lisses qui reflètent mieux le ciel
-  float slick = smoothstep(0.55, 0.8, mxNoise(wq / 140.0 + vec2(uTime * 0.004, 0.0)) * 0.7 + mxNoise(fp / 47.0) * 0.3);
-  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.45) + foam * 0.55 + uRain * 0.12 + smoothstep(20.0, 500.0, length(vViewPosition)) * 0.36, 0.0, 1.0);`)
+  float slick = smoothstep(0.6, 0.9, mxNoise(wq / 420.0 + vec2(uTime * 0.002, 0.0)) * 0.6 + mxNoise(wq / 110.0) * 0.4);
+  roughnessFactor = clamp(roughnessFactor * (1.0 - slick * 0.15) + foam * 0.55 + uRain * 0.12 + smoothstep(20.0, 500.0, length(vViewPosition)) * 0.36, 0.0, 1.0);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition), fpx = length(fwidth(vWorldWater.xz));
-    float dk = 1.35 * uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.5);
+    float dk = 1.35 * uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.15);
     vec2 sl = mxDetail(vWorldWater.xz, uTime, vd, fpx) * dk + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0) * (1.0 - smoothstep(0.015, 0.05, fpx));
     // Anti-scintillement : la variation de la normale d'un pixel à l'autre (et le détail retiré) devient de la rugosité
     vec3 nv = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
@@ -353,12 +372,12 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     vec3 V = normalize(cameraPosition - vWorldWater);
     float back = pow(clamp(dot(V, -uSunDir) + 0.15, 0.0, 1.0), 3.0);
     float thin = smoothstep(-0.1, 0.85, vCrest);
-    totalEmissiveRadiance += uShallow * (back * thin * 0.7 + thin * 0.06) * uSunK * (1.0 - foam) * (0.25 + 0.75 * near);
+    totalEmissiveRadiance += uShallow * (back * thin * 0.7 + thin * 0.06) * uSunK * (1.0 - foam) * (0.25 + 0.75 * near) * mxOmbre;
     // Lumière qui entre dans l'eau, s'y diffuse et ressort : bleu-vert profond quand on regarde vers le bas, presque rien en rasant
     vec3 wn2 = inverseTransformDirection(normal, viewMatrix);
     float facing = clamp(dot(V, wn2), 0.0, 1.0);
-    vec3 diffus = mix(vec3(0.0, 0.06, 0.11), uShallow * 0.45, 0.2 + 0.4 * thin);
-    totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK) * (1.0 - foam);
+    vec3 diffus = mix(vec3(0.0, 0.085, 0.16), uShallow * 0.45, 0.2 + 0.4 * thin);
+    totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK * mxOmbre) * (1.0 - foam) * (0.55 + 0.45 * mxOmbre);
     totalEmissiveRadiance += vec3(0.16, 0.18, 0.2) * foam * (0.35 + 0.65 * uSunK);   // l'écume diffuse la lumière du ciel : blanche même par temps gris
   }`)
       .replace('#include <opaque_fragment>', `if (!gl_FrontFacing) {
@@ -370,6 +389,8 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
     diffuseColor.a = 0.97;
   }
   #include <opaque_fragment>`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+  reflectedLight.directDiffuse *= mxOmbre; reflectedLight.directSpecular *= mxOmbre; reflectedLight.indirectSpecular *= 0.78 + 0.22 * mxOmbre;`)
       .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
   #if defined( RE_IndirectSpecular )
   if (uReflOn > 0.5) {
@@ -383,7 +404,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-11';
+  mat.customProgramCacheKey = () => 'maxy-water-12';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -488,6 +509,7 @@ function applyOrigin(mesh) {
   }
   u.uDetO.value.set(fr(ORIGIN.x / 9), fr(ORIGIN.z / 9), fr(ORIGIN.z / 2.7), fr(ORIGIN.x / 2.7));
   u.uDetO2.value.set(fr((0.8 * ORIGIN.x - 0.6 * ORIGIN.z) / 23), fr((0.6 * ORIGIN.x + 0.8 * ORIGIN.z) / 23));
+  u.uDetO3.value.set(fr(ORIGIN.x / 260), fr(ORIGIN.z / 260), fr((0.6 * ORIGIN.x + 0.8 * ORIGIN.z) / 1100), fr((0.8 * ORIGIN.x - 0.6 * ORIGIN.z) / 1100));
 }
 export function setOrigin(world, x, z) {
   ORIGIN.x = +x || 0; ORIGIN.z = +z || 0;
@@ -1109,6 +1131,8 @@ function updateSky(world) {
   vu.uAmbTop.value.set(0.42, 0.54, 0.76).lerp(new THREE.Color(0.36, 0.39, 0.44), W.clouds).multiplyScalar((0.04 + 0.96 * dayK) * (0.45 + 0.55 * W.light) + N.flash * 1.5);
   vu.uAmbBot.value.copy(vu.uAmbTop.value).multiplyScalar(0.3);
   vu.uWind.value.set(N.wind.x * 1.6, N.wind.z * 1.6);
+  CSH.uCsNoise.value = vu.uNoise.value; CSH.uCsOn.value = volOn && dayK > 0.05 ? 1 : 0; CSH.uCsCover.value = vu.uCover.value;
+  CSH.uCsBase.value = vu.uBase.value + (vu.uTop.value - vu.uBase.value) * 0.25; CSH.uCsSun.value.copy(sun);
   // Brouillard de la météo (sauf si la scène a son propre brouillard)
   const envFog = world.env && world.env.fog && world.env.fog.enabled;
   const fc = new THREE.Color('#aebfd0').lerp(new THREE.Color('#d9a27a'), lowK * (1 - W.clouds)).lerp(new THREE.Color('#8d969f'), W.clouds * 0.8)
@@ -1204,6 +1228,7 @@ export function updateNature(world, dt, { camera = null, renderer = null, playin
   N.flash = Math.max(0, N.flash - dt * 6);
   world.clouds.material.uniforms.uTime.value = world.waterTime;
   world.vol.material.uniforms.uTime.value = world.waterTime;
+  { const vu = world.vol.material.uniforms; CSH.uCsShift.value.set(vu.uOrigin.value.x + vu.uWind.value.x * world.waterTime, 0, vu.uOrigin.value.z + vu.uWind.value.y * world.waterTime); }
   if (camera && world.skyRoot) { camera.getWorldPosition(world.skyRoot.position); world.skyRoot.updateMatrixWorld(true); }
   updateSky(world);
   // Rafales : le vent varie doucement (arbres, pluie, neige)
@@ -1339,6 +1364,7 @@ function updateSeabed(world) {
   SHORE.uTerrOn.value = SHORE.uTerr.value ? 1 : 0;
 }
 export const FLORA_SUN = { value: 1 };
+const CSH = { uCsNoise: { value: null }, uCsOn: { value: 0 }, uCsCover: { value: 0.3 }, uCsBase: { value: 500 }, uCsSun: { value: new THREE.Vector3(0, 1, 0) }, uCsShift: { value: new THREE.Vector3() } };
 export const FLORA = {
   uTime: { value: 0 }, uWind: { value: new THREE.Vector3(1.2, 1.2, 0.35) },
   uShoreOn: { value: 0 }, uShoreLevel: { value: 0 }, uShoreRun: { value: 0.5 }
@@ -1609,10 +1635,21 @@ export function buildTree(t) {
 export function terrainMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
   mat.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, { uFTime: FLORA.uTime, uShoreOn: FLORA.uShoreOn, uShoreLevel: FLORA.uShoreLevel, uShoreRun: FLORA.uShoreRun, uSunK: FLORA_SUN });
+    Object.assign(sh.uniforms, { uFTime: FLORA.uTime, uShoreOn: FLORA.uShoreOn, uShoreLevel: FLORA.uShoreLevel, uShoreRun: FLORA.uShoreRun, uSunK: FLORA_SUN }, CSH);
     sh.vertexShader = 'attribute vec3 aMat; varying vec3 vMat; varying vec3 vTW;\n' + sh.vertexShader
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vMat = aMat; vTW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = `varying vec3 vMat; varying vec3 vTW; uniform float uFTime; uniform float uShoreOn; uniform float uShoreLevel; uniform float uShoreRun; uniform float uSunK; float mxCaus;
+precision highp sampler3D;
+uniform sampler3D uCsNoise; uniform float uCsOn; uniform float uCsCover; uniform float uCsBase; uniform vec3 uCsSun; uniform vec3 uCsShift;
+// Ombre des nuages en volume : le point de la couche de nuages au-dessus, dans la direction du soleil
+float ombreNuage(vec3 w) {
+  if (uCsOn < 0.5) return 1.0;
+  vec3 p = w + uCsSun * ((uCsBase - w.y) / max(uCsSun.y, 0.12));
+  vec2 q = p.xz + uCsShift.xz;
+  float wm = clamp((texture(uCsNoise, vec3(q / 2500.0, 0.37)).r - 0.5) / 0.34, 0.0, 1.0) * 0.75 + clamp((texture(uCsNoise, vec3(q / 900.0, 0.71)).r - 0.5) / 0.34, 0.0, 1.0) * 0.25;
+  return 1.0 - 0.62 * smoothstep(1.0 - uCsCover + 0.05, 1.0 - uCsCover + 0.3, wm);
+}
+
 float tH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float tN(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(tH(i), tH(i + vec2(1, 0)), u.x), mix(tH(i + vec2(0, 1)), tH(i + vec2(1, 1)), u.x), u.y); }
@@ -1672,7 +1709,8 @@ float mxBump; float mxWet; float mxFilm;
     }
     diffuseColor.rgb = c;
   }`)
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += vec3(0.95, 1.0, 0.9) * mxCaus * 0.55 * uSunK;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += vec3(0.95, 1.0, 0.9) * mxCaus * 0.55 * uSunK * ombreNuage(vTW);')
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n  { float om = ombreNuage(vTW); reflectedLight.directDiffuse *= om; reflectedLight.directSpecular *= om; }')
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   roughnessFactor = mix(roughnessFactor, 0.32, mxWet * 0.8);
   roughnessFactor = mix(roughnessFactor, 0.06, mxFilm);`)
