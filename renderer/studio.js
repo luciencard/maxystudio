@@ -6,7 +6,7 @@ import { initPlugins } from './plugins.js';
 import { initPublish } from './publish.js';
 import { UiEditor, UI_TYPES, UI_ICON, defaultUiElement } from './ui-editor.js';
 import { AnimEditor, newClip } from './anim-editor.js';
-import { MAXY_DTS, JSCONFIG, jsTemplate } from './maxyjs-types.js';
+import { MAXY_DTS, JSCONFIG, jsTemplate, pyTemplate } from './maxyjs-types.js';
 import { compileMaxyCode, originalLine, originOf, findImports, STDLIB } from './maxycode.js';
 
 hydrateIcons();
@@ -96,7 +96,7 @@ function kindOf(rel) {
   if (core.MODEL_EXT.includes(e)) return 'model';
   if (core.IMAGE_EXT.includes(e)) return 'image';
   if (core.SOUND_EXT.includes(e)) return 'sound';
-  if (e === 'mc' || e === 'sc' || e === 'js') return 'sc';
+  if (e === 'mc' || e === 'sc' || e === 'js' || e === 'py') return 'sc';
   if (e === 'scene') return 'scene';
   if (e === 'prefab') return 'prefab';
   if (e === 'anim') return 'anim';
@@ -450,7 +450,7 @@ const check = (k, v, text = '') => `<label class="in-check"><input type="checkbo
 const range = (k, v, min, max, step) => `<div class="in-row2"><input type="range" data-k="${k}" data-t="range" min="${min}" max="${max}" step="${step}" value="${+v}"><span class="in-l" style="width:34px;text-align:right" data-out="${k}">${fmt(v)}</span></div>`;
 const selectF = (k, v, options) => `<select class="f" data-k="${k}" data-t="select">${options.map(([val, text]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select>`;
 const isMc = rel => /\.(mc|sc)$/i.test(rel || '');
-const scriptOptions = () => [['', '(aucun)'], ...filesBy(['mc', 'sc', 'js']).map(f => [f, f])];
+const scriptOptions = () => [['', '(aucun)'], ...filesBy(['mc', 'sc', 'js', 'py']).map(f => [f, f])];
 
 function renderInsp() {
   const box = $('#insp');
@@ -472,7 +472,7 @@ function scriptComp(target, key = 'script') {
   const cur = getPath(target, key) || '';
   return comp('script', 'fileCode', 'Script', `${lbl('Fichier')}${selectF(key, cur, scriptOptions())}
     <div class="full in-row2"><button class="un-btn sm" data-act="openScript"${cur ? '' : ' disabled'}>${icon('edit', 12)}Ouvrir</button>${cur && EDITORS.length ? `<button class="un-btn sm" data-act="openVsc" title="Ouvrir dans ${esc(EDITORS[0].label)}">${icon('code', 12)}${esc(EDITORS[0].label)}</button>` : ''}<button class="un-btn sm" data-act="newScript">${icon('plus', 12)}Nouveau script</button></div>
-    ${/\.js$/.test(cur) ? '<div class="full in-note">Script JavaScript : il s&#39;exécute tel quel dans le moteur, sans traduction.</div>' : ''}`, { remove: cur ? 'script' : '' });
+    ${/\.js$/.test(cur) ? '<div class="full in-note">Script JavaScript : il s&#39;exécute tel quel dans le moteur, sans traduction.</div>' : ''}${/\.py$/.test(cur) ? '<div class="full in-note">Script Python 3 : le paquet maxycode est déjà installé (from maxycode import Script, maxy).</div>' : ''}`, { remove: cur ? 'script' : '' });
 }
 function renderObj3D(box, o) {
   const textures = [['', '(aucune)'], ...filesBy(core.IMAGE_EXT).map(f => [f, f])];
@@ -546,6 +546,7 @@ function renderObj3D(box, o) {
       <div class="full in-sub">Physique</div>
       ${lbl('Flottaison')}${check('water.floating', w.floating !== false, 'Les objets avec physique flottent')}
       ${lbl('Éclaboussures')}${check('water.splashes', w.splashes !== false, 'Gouttes quand on tire ou qu\'on tombe')}
+      ${lbl('Au lancement')}${check('water.startSplash', w.startSplash !== false, 'Éclaboussure des objets qui tombent dans l\'eau au démarrage')}
       ${lbl('Surface réactive')}${check('water.reactive', w.reactive !== false, 'Ronds dans l\'eau aux impacts')}
       <div class="full in-note">La météo (Environnement > Nature) grossit ou calme les vagues. Blocs : <code>(water height at x: (0) z: (0))</code>, <code>splash at x: (0) y: (0) z: (0) strength (1)</code>, <code>set wave height to (2)</code>, <code>turn waves [off v]</code>.</div>`);
   }
@@ -736,7 +737,7 @@ function bindInsp(root, target, howOf, scope) {
     { label: 'Physique', ic: 'physics', disabled: target.rigidbody && target.rigidbody.enabled, fn: () => { snapshot(); target.rigidbody = { enabled: true, gravity: 1, bounce: 0 }; if (!target.collider) target.collider = true; saveScene(); renderInsp(); } },
     { label: 'Animation', ic: 'clock', disabled: !!target.animator, fn: () => addAnimTo(target) },
     { label: 'Collision', ic: 'shield', disabled: !!target.collider, fn: () => { snapshot(); target.collider = true; saveScene(); renderInsp(); } },
-    { label: 'Script existant…', ic: 'fileCode', disabled: !!target.script || !filesBy(['mc', 'sc', 'js']).length, fn: () => { snapshot(); target.script = filesBy(['mc', 'sc', 'js'])[0]; saveScene(); renderInsp(); renderHier(); } },
+    { label: 'Script existant…', ic: 'fileCode', disabled: !!target.script || !filesBy(['mc', 'sc', 'js', 'py']).length, fn: () => { snapshot(); target.script = filesBy(['mc', 'sc', 'js', 'py'])[0]; saveScene(); renderInsp(); renderHier(); } },
     { label: 'Nouveau script', ic: 'plus', disabled: !!target.script, fn: () => newScriptFor(target) }
   ]));
 }
@@ -1010,17 +1011,18 @@ async function dropAsset(rel, point, onId) {
 // ---------------- Scripts (onglets de code) ----------------
 async function newScript(name, code) {
   let lang = 'mc';
-  try { lang = localStorage.getItem('studio.scriptLang') === 'js' ? 'js' : 'mc'; } catch { /* stockage indisponible */ }
+  try { lang = ['js', 'py'].includes(localStorage.getItem('studio.scriptLang')) ? localStorage.getItem('studio.scriptLang') : 'mc'; } catch { /* stockage indisponible */ }
   const ok = await modal('Nouveau script', `<label class="m-l">Nom</label><input class="f" id="nsName" value="${esc(name)}" spellcheck="false">
-    <label class="m-l">Langage</label><select class="f" id="nsLang"><option value="mc"${lang === 'mc' ? ' selected' : ''}>MaxyCode (.mc, blocs en texte, simple)</option><option value="js"${lang === 'js' ? ' selected' : ''}>JavaScript (.js, le plus rapide, VS Code)</option></select>
-    <p class="m-note">MaxyCode et JavaScript peuvent être mélangés dans un même jeu : ils partagent les variables de la Scène, les messages et l'interface.</p>`, { ok: 'Créer', focus: '#nsName' });
+    <label class="m-l">Langage</label><select class="f" id="nsLang"><option value="mc"${lang === 'mc' ? ' selected' : ''}>MaxyCode (.mc, blocs en texte, simple)</option><option value="js"${lang === 'js' ? ' selected' : ''}>JavaScript (.js, le plus rapide, VS Code)</option><option value="py"${lang === 'py' ? ' selected' : ''}>Python (.py, Python 3, maxycode déjà installé)</option></select>
+    <p class="m-note">MaxyCode, JavaScript et Python peuvent être mélangés dans un même jeu : ils partagent les variables de la Scène, les messages et l'interface.</p>`, { ok: 'Créer', focus: '#nsName' });
   if (!ok) return null;
   const n = $('#modalBody #nsName').value.trim();
   lang = $('#modalBody #nsLang').value;
   if (!n) return null;
   try { localStorage.setItem('studio.scriptLang', lang); } catch { /* stockage indisponible */ }
-  let rel = `scripts/${n.replace(/[<>:"/\\|?*]/g, '').replace(/\.(mc|sc|js)$/, '')}.${lang}`;
+  let rel = `scripts/${n.replace(/[<>:"/\\|?*]/g, '').replace(/\.(mc|sc|js|py)$/, '')}.${lang}`;
   if (lang === 'js') { code = jsTemplate(S.type, n); await ensureJsSetup(); }
+  if (lang === 'py') code = pyTemplate(S.type, n);
   if (allFiles().includes(rel)) { toast('Un script porte déjà ce nom : il est réutilisé.'); }
   else await writeText(rel, code);
   await refreshTree();
@@ -1041,7 +1043,7 @@ async function openScript(rel, line) {
   if (!S.models.has(rel)) {
     let text;
     try { text = await studio.readFile(DIR, rel); } catch { return toast(`Fichier introuvable : ${rel}`, true); }
-    const lang = isMc(rel) ? 'scratchcode' : rel.endsWith('.js') ? 'javascript' : rel.endsWith('.md') ? 'markdown' : (rel.endsWith('.json') || rel.endsWith('.maxycode') || rel.endsWith('.scratchcode') || rel.endsWith('.scene')) ? 'json' : 'plaintext';
+    const lang = isMc(rel) ? 'scratchcode' : rel.endsWith('.js') ? 'javascript' : rel.endsWith('.py') ? 'python' : rel.endsWith('.md') ? 'markdown' : (rel.endsWith('.json') || rel.endsWith('.maxycode') || rel.endsWith('.scratchcode') || rel.endsWith('.scene')) ? 'json' : 'plaintext';
     const model = monaco.editor.createModel(text, lang, monaco.Uri.parse('file:///' + encodeURI(rel)));
     model.onDidChangeContent(() => renderTabs());
     S.models.set(rel, model); S.saved.set(rel, text);
@@ -1145,9 +1147,6 @@ function showBottom(tab) {
   $('#consoleTools').hidden = tab !== 'console';
   $('#libTools').hidden = tab !== 'library';
   $('#animView').hidden = tab !== 'anim';
-  $('#aiView').hidden = tab !== 'maxyai';
-  $('#aiTools').hidden = tab !== 'maxyai';
-  if (tab === 'maxyai') openMaxyAi();
   $('#animTools').hidden = tab !== 'anim';
   if (anim) { if (tab === 'anim') { anim.render(); anim.apply(); } else { anim.stop(); anim.restore(); } }
   if (tab === 'console') renderConsole();
@@ -1250,7 +1249,7 @@ async function runScene(sc, scene, vars, name, debug = DBG.on) {
   let errors = 0;
   S.problems = {};
   const compile = async (target, rel) => {
-    if (rel && /\.js$/i.test(rel)) return; // Script JavaScript : lancé par maxyjs.js
+    if (rel && /\.(js|py)$/i.test(rel)) return; // Script JavaScript ou Python : lancé par maxyjs.js
     // MaxyCode (fonctions qui renvoient une valeur…) est d'abord traduit en blocs Scratch ; les erreurs gardent les lignes d'origine.
     const src = await readScript(rel);
     // Modules importés (scripts du projet) : lus d'avance, avec leurs propres imports
@@ -1504,7 +1503,7 @@ async function aiDialog() {
   const groups = [...new Set(list.map(a => a.group))];
   const p = modal('Serveur MCP de MaxyStudio', `<p class="m-note" style="margin-top:0">Connecte un assistant IA à MaxyStudio : il pourra lire et modifier tes scripts et tes scènes, ajouter des objets, importer des assets de la bibliothèque, lancer le jeu, lire la console et voir une capture du jeu. Il utilise ton propre compte ; MaxyStudio n'envoie rien ailleurs.</p>
     ${groups.map(g => `<div class="ai-group">${esc(g)}</div><div class="ai-list">${list.filter(a => a.group === g).map(row).join('')}</div>`).join('')}
-    <p class="m-note">Claude Code (application) et Claude Code CLI partagent le même réglage : en connecter un connecte les deux.</p>
+    <p class="m-note">Claude Code (application et CLI) partagent le même réglage, Codex (application et CLI) aussi : en connecter un connecte les deux.</p>
     <p class="m-note">Après « Connecter », ouvre une nouvelle session de l'assistant, puis demande-lui par exemple : « Dans MaxyStudio, ajoute un ennemi qui suit le joueur ». MaxyStudio doit rester ouvert pour lancer le jeu et faire des captures.</p>
     <p class="m-note">Autre outil compatible MCP : <a href="#" id="aiCopy">copier la configuration</a>.</p>`, { ok: 'Fermer', cancel: '' });
   const body = $('#modalBody');
@@ -1520,102 +1519,6 @@ async function aiDialog() {
   return p;
 }
 
-
-// ---------------- Maxy AI (assistant intégré) ----------------
-const AI = { settings: null, busy: false, bot: null, text: '' };
-function mdLite(t) {
-  // Texte sûr : échappé, puis blocs de code, code en ligne et gras
-  let h = esc(t);
-  h = h.replace(/```[a-z]*\n?([\s\S]*?)```/g, (_m, c) => `<pre>${c.replace(/\n$/, '')}</pre>`);
-  h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
-  return h;
-}
-function aiAdd(cls, html) {
-  const log = $('#aiLog');
-  const el = document.createElement('div');
-  el.className = cls; el.innerHTML = html;
-  log.appendChild(el); log.scrollTop = log.scrollHeight;
-  return el;
-}
-function aiBusy(on) {
-  AI.busy = on;
-  $('#aiSend').textContent = on ? 'Arrêter' : 'Envoyer';
-  $('#aiSend').classList.toggle('primary', !on);
-}
-async function openMaxyAi() {
-  if (!studio.maxyai) { $('#aiLog').innerHTML = '<p class="ai-setup">Maxy AI est disponible dans l\u2019application MaxyStudio pour ordinateur.</p>'; return; }
-  AI.settings = await studio.maxyai.settings();
-  const sel = $('#aiModel');
-  sel.innerHTML = Object.entries(AI.settings.models).map(([id, l]) => `<option value="${id}"${id === AI.settings.model ? ' selected' : ''}>${esc(l)}</option>`).join('');
-  $('#aiEffort').value = AI.settings.effort;
-  if (!AI.settings.hasKey) return aiSetup();
-  if (!$('#aiLog').children.length || $('#aiLog .ai-setup')) {
-    $('#aiLog').innerHTML = '';
-    aiAdd('ai-msg bot', mdLite("Bonjour ! Je suis **Maxy AI**. Je peux écrire tes scripts (MaxyCode ou JavaScript), ajouter des objets et des assets de la bibliothèque, lancer le jeu, lire les erreurs et les corriger. Qu'est-ce qu'on crée ?"));
-  }
-  setTimeout(() => $('#aiText').focus(), 50);
-}
-function aiSetup() {
-  $('#aiLog').innerHTML = `<div class="ai-setup"><b>Maxy AI utilise Claude, l'IA d'Anthropic.</b><br>
-    Pour l'activer, colle ta clé API Anthropic. Elle reste sur cet ordinateur, chiffrée par le système, et n'est envoyée qu'à Anthropic.
-    Les réponses sont facturées sur ton compte de la plateforme Anthropic, selon le modèle choisi (un abonnement Claude Pro ne suffit pas : c'est un compte séparé).
-    <div class="row"><input type="password" id="aiKey" placeholder="sk-ant-…" autocomplete="off" spellcheck="false"><button class="un-btn primary" id="aiKeySave">Enregistrer</button></div>
-    <a href="#" id="aiKeyGet">Créer une clé API sur platform.claude.com</a>${AI.settings && AI.settings.hasKey ? ' · <a href="#" id="aiKeyDel">Supprimer la clé enregistrée</a>' : ''}</div>`;
-  $('#aiKeyGet').onclick = e => { e.preventDefault(); studio.openExternal('https://platform.claude.com/'); };
-  const del = $('#aiKeyDel');
-  if (del) del.onclick = async e => { e.preventDefault(); AI.settings = await studio.maxyai.setKey(''); toast('Clé supprimée.'); aiSetup(); };
-  $('#aiKeySave').onclick = async () => {
-    const k = $('#aiKey').value.trim();
-    if (!k) return;
-    $('#aiKeySave').disabled = true; $('#aiKeySave').textContent = 'Vérification…';
-    try { AI.settings = await studio.maxyai.setKey(k); toast('Clé enregistrée : Maxy AI est prêt.'); $('#aiLog').innerHTML = ''; openMaxyAi(); }
-    catch (e) { toast(cleanErr(e), true); $('#aiKeySave').disabled = false; $('#aiKeySave').textContent = 'Enregistrer'; }
-  };
-}
-async function aiSend() {
-  if (AI.busy) { studio.maxyai.stop(); return; }
-  const text = $('#aiText').value.trim();
-  if (!text) return;
-  $('#aiText').value = '';
-  aiAdd('ai-msg user', esc(text));
-  AI.bot = null; AI.text = '';
-  aiBusy(true);
-  await saveAll();
-  const o = findObj(S.sel);
-  const context = { scene: S.scenePath, selected: o && o.name, file: S.active && !FIXED_TABS.includes(S.active) ? S.active : null };
-  try { await studio.maxyai.send(text, context); }
-  catch (e) { aiAdd('ai-err', esc(cleanErr(e))); aiBusy(false); }
-}
-const TOOL_LABEL = { maxystudio_status: 'Regarde MaxyStudio', get_guide: 'Lit le guide', get_project: 'Regarde le projet', list_files: 'Liste les fichiers', read_file: 'Lit', write_file: 'Écrit', create_script: 'Crée le script', add_object: 'Ajoute', update_object: 'Modifie', remove_object: 'Supprime', create_scene: 'Crée la scène', search_library: 'Cherche dans la bibliothèque', import_library_asset: 'Importe', run_game: 'Lance le jeu', stop_game: 'Arrête le jeu', get_console: 'Lit la console', screenshot: 'Regarde le jeu' };
-if (studio.maxyai) studio.maxyai.onEvent(ev => {
-  if (ev.type === 'text') {
-    if (!AI.bot) { AI.bot = aiAdd('ai-msg bot', ''); AI.text = ''; }
-    AI.text += ev.delta;
-    AI.bot.innerHTML = mdLite(AI.text);
-    $('#aiLog').scrollTop = $('#aiLog').scrollHeight;
-  } else if (ev.type === 'tool') {
-    AI.bot = null;
-    AI.tool = aiAdd('ai-tool run', `${esc(TOOL_LABEL[ev.name] || ev.name)}${ev.input ? ' : ' + esc(ev.input) : ''}`);
-  } else if (ev.type === 'tool_done') {
-    if (AI.tool) { AI.tool.className = 'ai-tool ' + (ev.ok ? 'ok' : 'ko'); if (!ev.ok && ev.message) AI.tool.textContent += ' (' + ev.message + ')'; }
-  } else if (ev.type === 'usage') {
-    AI.usage = ev.usage;
-  } else if (ev.type === 'error') {
-    aiAdd('ai-err', esc(ev.message));
-  } else if (ev.type === 'end') {
-    aiBusy(false);
-    AI.bot = null;
-    $('#aiUndo').disabled = !ev.changed;
-    if (ev.changed) aiAdd('ai-meta', `${ev.changed} fichier${ev.changed > 1 ? 's' : ''} modifié${ev.changed > 1 ? 's' : ''} · « Annuler » les remet comme avant.`);
-  }
-});
-$('#aiForm').onsubmit = e => { e.preventDefault(); aiSend(); };
-$('#aiText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aiSend(); } e.stopPropagation(); });
-$('#aiModel').onchange = async () => { AI.settings = await studio.maxyai.setOptions({ model: $('#aiModel').value }); };
-$('#aiEffort').onchange = async () => { AI.settings = await studio.maxyai.setOptions({ effort: $('#aiEffort').value }); };
-$('#aiNew').onclick = async () => { if (AI.busy) await studio.maxyai.stop(); await studio.maxyai.reset(); $('#aiLog').innerHTML = ''; $('#aiUndo').disabled = true; openMaxyAi(); };
-$('#aiUndo').onclick = async () => { if (S.mode !== 'edit') stop(); const n = await studio.maxyai.undo(); await syncFromDisk(); $('#aiUndo').disabled = true; aiAdd('ai-meta', n ? `${n} fichier${n > 1 ? 's' : ''} remis comme avant.` : 'Rien à annuler.'); };
-$('#aiKeyBtn').onclick = () => aiSetup();
 
 // ---------------- Scripts JavaScript ----------------
 async function ensureJsSetup() {
@@ -2183,8 +2086,7 @@ const MENUS = {
   ],
   plugins: () => plugins ? plugins.menu() : [],
   help: () => [
-    { label: 'Maxy AI (assistant intégré)', ic: 'sparkles', fn: () => showBottom('maxyai') },
-    { label: 'Serveur MCP (Claude Code, Gemini)…', ic: 'plug', fn: aiDialog },
+    { label: 'Serveur MCP (Claude Code, Codex, Gemini)…', ic: 'plug', fn: aiDialog },
     '-',
     { label: 'Guide de syntaxe (MAXYCODE.md)', ic: 'book', fn: () => openScript(allFiles().includes('MAXYCODE.md') ? 'MAXYCODE.md' : 'SCRATCHCODE.md') },
     { label: 'Raccourcis clavier', ic: 'list', fn: shortcutsHelp },

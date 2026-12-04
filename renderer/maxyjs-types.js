@@ -191,6 +191,43 @@ declare namespace Maxy {
 
 export const JSCONFIG = JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ES2022', checkJs: true, lib: ['ES2022', 'DOM'] }, include: ['scripts/**/*.js', 'types/maxy.d.ts'] }, null, 2) + '\n';
 
+export function pyTemplate(type, name) {
+  const cls = String(name || 'Script').replace(/[^A-Za-z0-9_]/g, '') || 'Script';
+  const c = /^[A-Za-z_]/.test(cls) ? cls : 'S' + cls;
+  if (type === '3d') return `# Script Python de « ${name} » (MaxyStudio). Le paquet maxycode est déjà installé.
+from maxycode import Script, maxy
+
+
+class ${c}(Script):
+    def start(self):
+        self.speed = 5
+
+    def update(self, dt):
+        # Flèches ou ZQSD : avancer et tourner
+        self.rotate(0, -maxy.axis("horizontal") * 120 * dt, 0)
+        self.move_forward(maxy.axis("vertical") * self.speed * dt)
+        if maxy.key_pressed("Space"):
+            self.jump(6)
+
+    def on_click(self):
+        print("Cliqué !")
+`;
+  return `# Script Python de « ${name} » (MaxyStudio). Le paquet maxycode est déjà installé.
+from maxycode import Script, maxy
+
+
+class ${c}(Script):
+    def start(self):
+        self.speed = 240  # pixels par seconde
+
+    def update(self, dt):
+        self.x += maxy.axis("horizontal") * self.speed * dt
+        self.y += maxy.axis("vertical") * self.speed * dt
+
+    def on_click(self):
+        self.say("Bonjour !", 1.5)
+`;
+}
 export function jsTemplate(type, name) {
   const cls = String(name || 'Script').replace(/[^A-Za-z0-9_]/g, '') || 'Script';
   if (type === '3d') return `// Script JavaScript de « ${name} » (MaxyStudio). Aide : Aide > Guide MaxyCode et JavaScript.

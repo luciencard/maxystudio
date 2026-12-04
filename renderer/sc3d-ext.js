@@ -234,7 +234,9 @@
     const sub = Math.max(0, Math.min(1, (hit.height - box.min.y) / h));
     const wasIn = obj.userData.inWater;
     obj.userData.inWater = sub > 0;
-    if (sub > 0 && !wasIn && body.v.y < -3) core.splash(W.world, p.x, hit.height, p.z, Math.min(3, -body.v.y / 6));
+    // option « Au lancement » décochée : pas d'éclaboussure pour les objets posés au-dessus de l'eau qui y tombent au démarrage
+    const debut = def.startSplash === false && (W.world.waterTime || 0) < 4;
+    if (sub > 0 && !wasIn && body.v.y < -3 && !debut) core.splash(W.world, p.x, hit.height, p.z, Math.min(3, -body.v.y / 6));
     if (sub <= 0 || def.floating === false) return;
     body.v.y += W.gravity * body.gravity * sub * 2.1 * dt;
     const k = Math.max(0, 1 - 1.6 * sub * dt);

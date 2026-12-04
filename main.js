@@ -90,6 +90,7 @@ const ROOT = __dirname;
 const ENGINE_DIR = path.join(ROOT, 'engine');
 const UI_DIR = path.join(ROOT, 'renderer');
 const MONACO_DIR = path.join(ROOT, 'node_modules', 'monaco-editor', 'min');
+const PYODIDE_DIR = path.join(ROOT, 'node_modules', 'pyodide');
 const THREE_DIR = path.join(ROOT, 'node_modules', 'three');
 const openDirs = new Set();
 
@@ -117,6 +118,8 @@ function resolveAppPath(urlPath) {
   if (p.startsWith('/library/')) return safeJoin(LIB_DIR, p.slice('/library/'.length));
   if (p.startsWith('/studio/')) return path.join(UI_DIR, p.slice('/studio/'.length));
   if (p.startsWith('/monaco/')) return path.join(MONACO_DIR, p.slice('/monaco/'.length));
+  // Python 3 (Pyodide, WebAssembly) pour les scripts .py
+  if (p.startsWith('/pyodide/')) return safeJoin(PYODIDE_DIR, p.slice('/pyodide/'.length));
   // Les modules « examples » de three.js sont copiés dans vendor/ : electron-builder exclut les dossiers examples de node_modules.
   if (p.startsWith('/three/examples/jsm/')) return path.join(ROOT, 'vendor', 'three-addons', p.slice('/three/examples/jsm/'.length));
   if (p.startsWith('/three/')) return path.join(THREE_DIR, p.slice('/three/'.length));
@@ -645,10 +648,15 @@ async function exportGame(win, dir) {
   fs.writeFileSync(path.join(www, 'favicon.svg'), fs.readFileSync(path.join(ROOT, 'engine', 'favicon.svg')));
   fs.mkdirSync(path.join(www, 'studio'), { recursive: true });
   // Tous les modules du moteur (sc3d-core importe sc3d-nature, maxyjs importe maxynet) : un oubli empêche le jeu de démarrer
-  for (const f of ['sc3d-core.js', 'sc3d-nature.js', 'sc3d-ext.js', 'scui-ext.js', 'maxycode.js', 'maxyjs.js', 'maxynet.js']) fs.writeFileSync(path.join(www, 'studio', f), fs.readFileSync(path.join(UI_DIR, f)));
+  for (const f of ['sc3d-core.js', 'sc3d-nature.js', 'sc3d-ext.js', 'scui-ext.js', 'maxycode.js', 'maxyjs.js', 'maxypy.js', 'maxynet.js']) fs.writeFileSync(path.join(www, 'studio', f), fs.readFileSync(path.join(UI_DIR, f)));
   fs.mkdirSync(path.join(www, 'three', 'build'), { recursive: true });
   fs.writeFileSync(path.join(www, 'three', 'build', 'three.module.min.js'), fs.readFileSync(path.join(THREE_DIR, 'build', 'three.module.min.js')));
   copyTree(path.join(ROOT, 'vendor', 'three-addons'), path.join(www, 'three', 'examples', 'jsm'));
+  // Scripts Python : Python 3 (Pyodide) est livré avec le jeu, seulement s'il en a besoin
+  if ((await walkFiles(dir)).some(r => /\.py$/i.test(r))) {
+    fs.mkdirSync(path.join(www, 'pyodide'), { recursive: true });
+    for (const f of ['pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json']) fs.writeFileSync(path.join(www, 'pyodide', f), fs.readFileSync(path.join(PYODIDE_DIR, f)));
+  }
   copyTree(path.join(ROOT, 'export', 'www'), www);
   send('Ajout de ton jeu…', 80);
   const entries = {};
@@ -789,7 +797,7 @@ ipcMain.handle('mcp:res', (_e, id, ok, value) => {
   mcpWaits.delete(id);
   ok ? w.resolve(value) : w.reject(new Error(String(value)));
 });
-/** Actions dans une fenêtre de projet : lancer, arrêter, console, capture (serveur MCP et Maxy AI). */
+/** Actions dans une fenêtre de projet : lancer, arrêter, console, capture (serveur MCP). */
 async function bridgeCall(win, method, params = {}) {
   if (method === 'screenshot') {
     const r = await askRenderer(win, 'viewRect', {});
@@ -848,21 +856,53 @@ function claudeAppInstalled() {
   if (process.platform === 'darwin') return fs.existsSync('/Applications/Claude.app');
   return fs.existsSync(path.join(os.homedir(), '.config', 'Claude'));
 }
+function codexAppInstalled() {
+  if (process.platform !== 'win32') return process.platform === 'darwin' && fs.existsSync('/Applications/Codex.app');
+  try { return fs.readdirSync(path.join(process.env.LOCALAPPDATA || '', 'Packages')).some(n => /^OpenAI\.Codex_/i.test(n)); } catch { return false; }
+}
+/** Codex (application et CLI) : bloc [mcp_servers.maxystudio] dans ~/.codex/config.toml, le reste du fichier est gardé tel quel. */
+function tomlSansMaxy(txt) {
+  const out = []; let skip = false;
+  for (const line of txt.split(/\r?\n/)) {
+    const h = line.match(/^\s*\[([^\]]+)\]\s*(#.*)?$/);
+    if (h) skip = /^mcp_servers\.("maxystudio"|maxystudio)(\.|$)/.test(h[1].trim());
+    if (!skip) out.push(line);
+  }
+  return out.join('\n');
+}
+function editToml(file, cmd) {
+  const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  if (old) fs.writeFileSync(file + '.avant-maxystudio.bak', old);
+  let txt = tomlSansMaxy(old).replace(/\s*$/, '');
+  if (cmd) {
+    const q = v => JSON.stringify(String(v));
+    txt += (txt ? '\n\n' : '') + '[mcp_servers.maxystudio]\ncommand = ' + q(cmd.command) + '\nargs = [' + cmd.args.map(q).join(', ') + ']\n';
+    const env = Object.entries(cmd.env || {});
+    if (env.length) txt += '\n[mcp_servers.maxystudio.env]\n' + env.map(([k, v]) => k + ' = ' + q(v)).join('\n') + '\n';
+  } else txt += '\n';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, txt);
+}
 /** Assistants pris en charge, par famille. Claude Code (application et CLI) partagent ~/.claude.json. */
 function aiTargets() {
   const home = os.homedir();
   const claudeCli = whichCmd('claude');
   const geminiCli = whichCmd('gemini');
+  const codexCli = whichCmd('codex');
+  const codexFile = path.join(home, '.codex', 'config.toml');
   const claudeFile = path.join(home, '.claude.json');
   return [
     { id: 'claude-code', group: 'Claude', label: 'Claude Code (application)', installed: claudeAppInstalled() || fs.existsSync(claudeFile), file: claudeFile, kind: 'claude', cli: claudeCli, note: 'Ouvre une nouvelle session Claude Code : les outils maxystudio y sont.' },
     { id: 'claude-cli', group: 'Claude', label: 'Claude Code CLI', installed: !!claudeCli, file: claudeFile, kind: 'claude', cli: claudeCli, note: 'Relance claude dans ton terminal : les outils maxystudio y sont (/mcp pour vérifier).' },
     { id: 'antigravity', group: 'Gemini', label: 'Antigravity', installed: fs.existsSync(path.join(home, '.gemini', 'antigravity')) || fs.existsSync(path.join(home, '.gemini', 'config')), file: path.join(home, '.gemini', 'config', 'mcp_config.json'), kind: 'json', note: 'Redémarre Antigravity pour voir les outils maxystudio.' },
-    { id: 'gemini-cli', group: 'Gemini', label: 'Gemini CLI', installed: !!geminiCli, file: path.join(home, '.gemini', 'settings.json'), kind: 'json', note: 'Relance gemini dans ton terminal : les outils maxystudio y sont (/mcp pour vérifier).' }
+    { id: 'gemini-cli', group: 'Gemini', label: 'Gemini CLI', installed: !!geminiCli, file: path.join(home, '.gemini', 'settings.json'), kind: 'json', note: 'Relance gemini dans ton terminal : les outils maxystudio y sont (/mcp pour vérifier).' },
+    { id: 'codex-app', group: 'ChatGPT', label: 'Codex (application)', installed: codexAppInstalled() || fs.existsSync(path.join(home, '.codex')), file: codexFile, kind: 'toml', note: 'Ouvre une nouvelle conversation dans Codex : les outils maxystudio y sont.' },
+    { id: 'codex-cli', group: 'ChatGPT', label: 'Codex CLI', installed: !!codexCli, file: codexFile, kind: 'toml', note: 'Relance codex dans ton terminal : les outils maxystudio y sont (/mcp pour vérifier).' }
   ];
 }
 function aiConnected(t) {
   if (!fs.existsSync(t.file)) return false;
+  if (t.kind === 'toml') { try { return /^\s*\[mcp_servers\.("maxystudio"|maxystudio)\]/m.test(fs.readFileSync(t.file, 'utf8')); } catch { return false; } }
   try { return !!(JSON.parse(fs.readFileSync(t.file, 'utf8')).mcpServers || {}).maxystudio; } catch { return false; }
 }
 function editJson(file, fn) {
@@ -888,6 +928,7 @@ function connectAi(id) {
   if (!t) throw new Error('Assistant inconnu.');
   if (!t.installed) throw new Error(`${t.label} n'est pas installé sur cet ordinateur.`);
   const cmd = mcpCommand();
+  if (t.kind === 'toml') { editToml(t.file, cmd); return { ok: true, label: t.label, file: t.file, note: t.note }; }
   if (t.kind === 'claude' && t.cli) {
     claudeCliRun(t.cli, ['mcp', 'remove', '-s', 'user', 'maxystudio']);
     const args = ['mcp', 'add', '-s', 'user', ...Object.entries(cmd.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), 'maxystudio', '--', cmd.command, ...cmd.args];
@@ -902,13 +943,12 @@ function connectAi(id) {
 function disconnectAi(id) {
   const t = aiTargets().find(x => x.id === id);
   if (!t || !fs.existsSync(t.file)) return { ok: true };
+  if (t.kind === 'toml') { editToml(t.file, null); return { ok: true }; }
   if (t.kind === 'claude' && t.cli && claudeCliRun(t.cli, ['mcp', 'remove', '-s', 'user', 'maxystudio']) && !aiConnected(t)) return { ok: true };
   editJson(t.file, cfg => { if (cfg.mcpServers) delete cfg.mcpServers.maxystudio; });
   return { ok: true };
 }
-// Maxy AI : l'assistant intégré (API Anthropic, clé de l'utilisateur chiffrée)
 require('./maxy-publish.js')({ app, ipcMain, shell, safeStorage, BrowserWindow, nativeImage, buildArchive: projectArchive });
-require('./maxy-ai.js')({ app, ipcMain, safeStorage, BrowserWindow, projectWins, bridgeCall, rootDir: ROOT, libDir: LIB_DIR, recentFile });
 ipcMain.handle('ai:list', () => aiTargets().map(t => ({ id: t.id, group: t.group, label: t.label, installed: t.installed, connected: aiConnected(t), file: t.file })));
 ipcMain.handle('ai:connect', (_e, id) => connectAi(id));
 ipcMain.handle('ai:disconnect', (_e, id) => disconnectAi(id));

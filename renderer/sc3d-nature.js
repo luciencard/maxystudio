@@ -22,7 +22,7 @@ export function defaultNature() {
 export function defaultWater() {
   return {
     size: 300, detail: 'ultra', waves: true, height: 1.2, length: 36, speed: 1, direction: 0, choppiness: 0.55,
-    deep: '#06324f', shallow: '#1b8a8f', foam: true, opacity: 0.95, floating: true, splashes: true, reactive: true, horizon: true, reflections: true
+    deep: '#06324f', shallow: '#1b8a8f', foam: true, opacity: 0.95, floating: true, splashes: true, startSplash: true, reactive: true, horizon: true, reflections: true
   };
 }
 
@@ -156,6 +156,7 @@ varying float vCrest;
 varying float vJac;
 varying vec3 vWorldWater;
 varying vec2 vLocalW;
+varying vec2 vP0;
 float maxyRipple(vec2 p) {
   float y = 0.0;
   for (int i = 0; i < 8; i++) {
@@ -173,7 +174,8 @@ vec3 maxyWaves(vec2 p, float r, out vec3 n, out float jac) {
   float crest = 0.0, amp = 0.0, jxx = 1.0, jzz = 1.0, jxz = 0.0;
   for (int i = 0; i < ${NW}; i++) {
     vec4 w = uWave[i]; vec4 q = uWaveQC[i];
-    float A = w.w * smoothstep(0.06 * r, 0.11 * r, q.z);
+    // empreinte d'un sommet = 1,2 x l'écart entre deux anneaux de la grille ; chaque vague s'efface à sa propre taille
+    float A = w.w * (1.0 - smoothstep(0.18 * q.z, 0.5 * q.z, 0.0135 * r));
     if (A <= 0.0) continue;
     float f = w.z * (dot(w.xy, p) - q.y * uTime) + q.w;
     float cf = cos(f), sf = sin(f), QA = q.x * A;
@@ -236,7 +238,7 @@ export function buildWater(def) {
       .replace('#include <beginnormal_vertex>', `vec3 gp = position; gp.xz += uGridOff;
   vec3 wp0 = (modelMatrix * vec4(gp, 1.0)).xyz; vec3 waveN; float waveJ;
   vec3 waveD = maxyWaves(wp0.xz, max(1.0, distance(cameraPosition.xz, wp0.xz)), waveN, waveJ);
-  vJac = waveJ; vLocalW = gp.xz; vec3 objectNormal = waveN;`)
+  vJac = waveJ; vLocalW = gp.xz; vP0 = wp0.xz; vec3 objectNormal = waveN;`)
       .replace('#include <begin_vertex>', 'vec3 transformed = gp + waveD; vWorldWater = wp0 + waveD;');
     sh.fragmentShader = `uniform vec3 uShallow; uniform float uFoam; uniform float uRain; uniform float uTime; varying float vCrest; varying float vJac; varying vec3 vWorldWater; varying vec2 vLocalW;
 uniform vec4 uTrail[24]; uniform vec3 uSunDir; uniform float uSunK; uniform float uChop; uniform float uSea; uniform float uHalf;
@@ -301,10 +303,47 @@ float mxDepth(vec3 w) {
   float h = texture2D(uTerr, (g + 0.5) / (uTerrInfo.y + 1.0)).r;
   return w.y - (uTerrInfo.z + h * uTerrInfo.w);
 }
+// Vraies vagues en 3D, calculées pour chaque pixel (dérivées exactes de la somme de Gerstner) :
+// les crêtes restent nettes même là où la grille est large. Chaque vague s'efface quand elle devient
+// plus petite que le pixel (pas de grain ni de scintillement vers l'horizon).
+uniform vec4 uWave[${NW}]; uniform vec4 uWaveQC[${NW}]; uniform vec4 uRip[8]; varying vec2 vP0;
+vec3 mxN; float mxJ;
+float mxRipF(vec2 p) {
+  float y = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float age = uTime - uRip[i].z;
+    if (uRip[i].w == 0.0 || age < 0.0 || age > 6.0) continue;
+    float d = distance(p, uRip[i].xy);
+    if (d > age * 5.5) continue;
+    y += uRip[i].w * exp(-d * 0.12 - age * 0.9) * sin(d * 2.4 - age * 9.0);
+  }
+  return y;
+}
+void mxGerstner(vec2 p) {
+  float fp = 2.0 * (fwidth(p.x) + fwidth(p.y));
+  vec3 dPdx = vec3(1.0, 0.0, 0.0), dPdz = vec3(0.0, 0.0, 1.0);
+  for (int i = 0; i < ${NW}; i++) {
+    vec4 w = uWave[i]; vec4 q = uWaveQC[i];
+    float A = w.w * (1.0 - smoothstep(0.18 * q.z, 0.5 * q.z, fp));
+    if (A <= 0.0) continue;
+    float f = w.z * (dot(w.xy, p) - q.y * uTime) + q.w;
+    float cf = cos(f), sf = sin(f), kA = w.z * A, QkA = q.x * kA * sf;
+    dPdx += vec3(-QkA * w.x * w.x, kA * w.x * cf, -QkA * w.x * w.y);
+    dPdz += vec3(-QkA * w.x * w.y, kA * w.y * cf, -QkA * w.y * w.y);
+  }
+  mxN = normalize(cross(dPdz, dPdx));
+  mxJ = dPdx.x * dPdz.z - dPdx.z * dPdz.x;
+  if (fp < 1.5) {
+    float e = 0.2, r0 = mxRipF(p);
+    mxN = normalize(mxN + vec3(-(mxRipF(p + vec2(e, 0.0)) - r0) / e, 0.0, -(mxRipF(p + vec2(0.0, e)) - r0) / e));
+  }
+}
 float mxHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(mxHash(i), mxHash(i + vec2(1, 0)), u.x), mix(mxHash(i + vec2(0, 1)), mxHash(i + vec2(1, 1)), u.x), u.y); }
 ` + sh.fragmentShader
+      // reflet du ciel : une face qui renverrait vers le bas prend le ciel juste au-dessus de l'horizon (pas de taches grises)
+      .replace('#include <envmap_physical_pars_fragment>', THREE.ShaderChunk.envmap_physical_pars_fragment.replace('reflectVec = inverseTransformDirection( reflectVec, viewMatrix );', 'reflectVec = inverseTransformDirection( reflectVec, viewMatrix ); reflectVec.y = abs( reflectVec.y ) + 0.002; reflectVec = normalize( reflectVec );'))
       .replace('#include <clipping_planes_fragment>', `if (uHalf > 0.0 && (abs(vLocalW.x) > uHalf || abs(vLocalW.y) > uHalf)) discard;
 #include <clipping_planes_fragment>`)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -313,11 +352,11 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   float shallow = 1.0 - smoothstep(0.0, 3.0, depthW);
   diffuseColor.rgb = mix(diffuseColor.rgb, uShallow * 1.4 + vec3(0.0, 0.05, 0.04), shallow * 0.85);
   diffuseColor.a *= mix(1.0, 0.35, pow(shallow, 1.5));
+  // eau profonde : opaque (on ne voit plus le carré du fond marin à travers la mer)
+  diffuseColor.a = mix(diffuseColor.a, 1.0, smoothstep(4.0, 14.0, depthW));
   mxOmbre = ombreNuage(vWorldWater);
-  // Crêtes plus claires (la lumière traverse l'eau)
-  float crest = smoothstep(0.15, 0.95, vCrest);
+  mxGerstner(vP0);
   float near = 1.0 - smoothstep(60.0, 450.0, length(vViewPosition));
-  diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, crest * 0.22 * near);
   // Écume : là où les vagues se resserrent et déferlent (mesure de la compression de la surface), en filaments
   vec2 fp = vWorldWater.xz;
   float px = length(fwidth(fp));
@@ -325,7 +364,10 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   vec2 wq = mat2(uWindDir.y, -uWindDir.x, uWindDir.x, uWindDir.y) * fp * vec2(1.0, 0.45);
   float f1 = mxNoise(wq * 0.55 + vec2(0.0, uTime * 0.11)), f2 = mix(0.5, mxNoise(wq * 2.3 - vec2(uTime * 0.3, 0.0)), 1.0 - smoothstep(0.15, 0.5, px)), f3 = mix(0.5, mxNoise(fp * 7.0 + uTime * 0.5), 1.0 - smoothstep(0.05, 0.16, px));
   float streaks = smoothstep(0.42, 0.78, f1 * 0.55 + f2 * 0.3 + f3 * 0.15);
-  float breakF = smoothstep(0.6 + 0.22 * clamp(uSea - 0.9, 0.0, 1.0), 0.18, vJac + (f1 - 0.5) * 0.25) * smoothstep(0.2, 0.7, uSea);
+  float jacF = mix(mxJ, vJac, smoothstep(40.0, 220.0, length(vViewPosition)));
+  float breakF = smoothstep(0.6 + 0.22 * clamp(uSea - 0.9, 0.0, 1.0), 0.18, jacF + (f1 - 0.5) * 0.25) * smoothstep(0.2, 0.7, uSea) * (1.0 - smoothstep(600.0, 1600.0, length(vViewPosition)));
+  // seules certaines crêtes déferlent, au hasard (groupes de vagues), sinon l'écume forme des rangées régulières
+  float groupe = smoothstep(0.5, 0.78, mxNoise(fp * 0.031 + vec2(uTime * 0.017, -uTime * 0.011)) * 0.6 + mxNoise(fp * 0.093 - vec2(uTime * 0.04, 0.0)) * 0.4);
   float foam = uFoam * clamp(breakF * (0.3 + 0.7 * streaks) + smoothstep(0.85, 1.0, vCrest) * 0.12 * streaks, 0.0, 1.0);
   float moutK = clamp((uChop - 0.85) * 1.6, 0.0, 1.0);
   float mout = smoothstep(0.78 - 0.16 * moutK, 0.92 - 0.12 * moutK, mxNoise(fp * 0.09 + vec2(uTime * 0.03, 0.0)) * 0.6 + mix(0.5, mxNoise(fp * 0.35 - uTime * 0.05), 1.0 - smoothstep(0.2, 0.6, px)) * 0.4)
@@ -334,6 +376,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   // mer forte : les crêtes déferlent (blanc), et traînées d'écume étirées par le vent sur toute la surface
   foam = max(foam, uFoam * smoothstep(0.45, 0.88, vCrest + (f2 - 0.5) * 0.3) * smoothstep(1.2, 2.2, uSea) * (0.55 + 0.45 * streaks));
   foam = max(foam, uFoam * smoothstep(1.4, 2.4, uSea) * smoothstep(0.55, 0.85, streaks) * 0.55);
+  foam *= mix(1.0, groupe, 0.85);
   float wake = 0.0;
   for (int i = 0; i < 24; i++) {
     float age = uTime - uTrail[i].z;
@@ -358,27 +401,41 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   {
     float vd = length(vViewPosition), fpx = length(fwidth(vWorldWater.xz));
-    float dk = 1.35 * uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.15);
+    // la forme vient des vraies vagues (par pixel) ; le relevé de mer n'ajoute plus qu'un fin détail qui s'atténue au loin
+    normal = normalize((viewMatrix * vec4(mxN, 0.0)).xyz) * (gl_FrontFacing ? 1.0 : -1.0);
+    float dk = 1.35 * uChop * (0.35 + 0.65 * min(uSea, 1.6)) * (1.0 + uRain * 0.5) * (1.0 - slick * 0.15) * (0.55 * exp(-vd / 500.0) + 0.18);
     vec2 sl = mxDetail(vWorldWater.xz, uTime, vd, fpx) * dk + mxRain(vWorldWater.xz, uTime) * uRain * exp(-vd / 45.0) * (1.0 - smoothstep(0.015, 0.05, fpx));
     // Anti-scintillement : la variation de la normale d'un pixel à l'autre (et le détail retiré) devient de la rugosité
     vec3 nv = normalize(normal + (viewMatrix * vec4(-sl.x, 0.0, -sl.y, 0.0)).xyz);
+    // face cachée derrière une crête : la normale est ramenée vers la caméra (pas de points noirs sur les crêtes)
+    vec3 vv = normalize(vViewPosition); float nd = dot(nv, vv);
+    if (nd < 0.08) nv = normalize(nv + vv * (0.08 - nd));
     vec3 dnx = dFdx(nv), dny = dFdy(nv);
-    float nvar = min(0.25, dot(dnx, dnx) + dot(dny, dny)) + mxLost * dk * 0.06;
+    float nvar = min(0.25, dot(dnx, dnx) + dot(dny, dny)) * smoothstep(25.0, 300.0, vd) + mxLost * dk * 0.06;
     roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + nvar * 4.5));
     normal = nv;
   }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   {
-    // Lumière qui traverse le haut des vagues (effet turquoise quand on regarde vers le soleil)
+    // Lumière du soleil qui traverse le haut des vagues : seulement les faces raides des crêtes, quand on regarde vers le soleil
     vec3 V = normalize(cameraPosition - vWorldWater);
-    float back = pow(clamp(dot(V, -uSunDir) + 0.15, 0.0, 1.0), 3.0);
-    float thin = smoothstep(-0.1, 0.85, vCrest);
-    totalEmissiveRadiance += uShallow * (back * thin * 0.7 + thin * 0.06) * uSunK * (1.0 - foam) * (0.25 + 0.75 * near) * mxOmbre;
-    // Lumière qui entre dans l'eau, s'y diffuse et ressort : bleu-vert profond quand on regarde vers le bas, presque rien en rasant
     vec3 wn2 = inverseTransformDirection(normal, viewMatrix);
+    vec2 vh = normalize(-V.xz + 1e-5), sh2 = normalize(uSunDir.xz + 1e-5);
+    float versSoleil = clamp(dot(vh, sh2), 0.0, 1.0);
+    float haut = clamp(vCrest * 0.5 + 0.5, 0.0, 1.0);
+    totalEmissiveRadiance += vec3(0.035, 0.3, 0.27) * versSoleil * versSoleil * haut * (0.35 + 4.0 * (1.0 - wn2.y)) * 0.35 * uSunK * (1.0 - foam) * (0.3 + 0.7 * near) * mxOmbre;
+    // Lumière qui entre dans l'eau, s'y diffuse et ressort : bleu nuit profond, presque rien en rasant
     float facing = clamp(dot(V, wn2), 0.0, 1.0);
-    vec3 diffus = mix(vec3(0.0, 0.085, 0.16), uShallow * 0.45, 0.2 + 0.4 * thin);
-    totalEmissiveRadiance += diffus * (0.04 + 0.3 * facing * facing) * (0.12 + 0.88 * uSunK * mxOmbre) * (1.0 - foam) * (0.55 + 0.45 * mxOmbre);
+    vec3 diffus = vec3(0.006, 0.03, 0.048) * 2.4;
+    totalEmissiveRadiance += diffus * (0.06 + 0.4 * facing * facing) * (0.12 + 0.88 * uSunK * mxOmbre) * (1.0 - foam) * (0.55 + 0.45 * mxOmbre);
+    // Paillettes du soleil (HDR) : reflet sur chaque facette, net tout près
+    {
+      vec3 Rw = reflect(-V, wn2); Rw.y = abs(Rw.y) + 0.002; Rw = normalize(Rw);
+      float rl = max(dot(Rw, uSunDir), 0.0);
+      float dv = length(vViewPosition);
+      float gl = pow(rl, 90.0) * 1.2 * (1.0 - smoothstep(150.0, 600.0, dv)) + pow(rl, 12.0) * 0.06 + pow(rl, 1400.0) * 40.0 * (1.0 - smoothstep(25.0, 160.0, dv));
+      totalEmissiveRadiance += uSunCol * gl * 0.22 * uSunK * mxOmbre * (1.0 - foam) * step(0.0, uSunDir.y) * (1.0 - 0.6 * smoothstep(40.0, 400.0, length(vViewPosition)));
+    }
     totalEmissiveRadiance += vec3(0.16, 0.18, 0.2) * foam * (0.35 + 0.65 * uSunK);
     // Reflet du soleil vu de loin / de haut : la mer est faite de millions de petites facettes (pentes de Cox-Munk selon le vent),
     // le soleil s'y reflète en une grande traînée scintillante
@@ -416,7 +473,7 @@ float mxNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 -
   }
   #endif`);
   };
-  mat.customProgramCacheKey = () => 'maxy-water-13';
+  mat.customProgramCacheKey = () => 'maxy-water-14';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
