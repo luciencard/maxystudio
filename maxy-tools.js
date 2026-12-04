@@ -86,7 +86,7 @@ async function ensureJsTypes(dir, rootDir) {
   // Le fichier est un module ES du rendu : on l'évalue comme texte (marche aussi depuis l'archive app.asar)
   const src = fs.readFileSync(path.join(rootDir, 'renderer', 'maxyjs-types.js'), 'utf8').replace(/^export (const|function) /gm, '$1 ');
   const types = new Function(`${src}
-return { MAXY_DTS, JSCONFIG, jsTemplate };`)();
+return { MAXY_DTS, JSCONFIG, jsTemplate, pyTemplate };`)();
   const dts = path.join(dir, 'types', 'maxy.d.ts');
   fs.mkdirSync(path.dirname(dts), { recursive: true });
   if (!fs.existsSync(dts) || fs.readFileSync(dts, 'utf8') !== types.MAXY_DTS) fs.writeFileSync(dts, types.MAXY_DTS);
@@ -139,7 +139,7 @@ const TOOLS = [
   { name: 'list_files', description: "Liste les fichiers du projet (ou d'un dossier).", schema: obj({ ...P, folder: { type: 'string', description: 'Dossier relatif, par exemple scripts' } }) },
   { name: 'read_file', description: 'Lit un fichier texte du projet : script .mc (MaxyCode), .js (JavaScript) ou .py (Python 3, paquet maxycode : from maxycode import Script, maxy), scène .scene (JSON), prefab, clip .anim.', schema: obj({ ...P, path: { type: 'string', description: 'Chemin relatif, par exemple scripts/Joueur.mc' } }, ['path']) },
   { name: 'write_file', description: 'Crée ou remplace un fichier texte du projet (MaxyStudio recharge tout seul). Les fichiers JSON (.scene, .json, .anim, .prefab) sont vérifiés avant écriture. Pour un script, préfère create_script ; pour les objets, add_object et update_object.', schema: obj({ ...P, path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']), eager: true },
-  { name: 'create_script', description: "Crée un script et l'attache à un objet (ou à la Scène). Langage maxycode (fichier .mc, blocs en texte) ou javascript (fichier .js : export default class extends Maxy.Script { start() {} update(dt) {} }).", schema: obj({ ...P, ...SC, name: { type: 'string', description: 'Nom du script, par exemple Joueur' }, language: { type: 'string', enum: ['maxycode', 'javascript'] }, code: { type: 'string', description: 'Contenu du script (facultatif : un modèle est écrit sinon).' }, attach_to: { type: 'string', description: "Nom de l'objet qui exécute le script, ou \"stage\" pour la Scène. Facultatif." } }, ['name', 'language']), eager: true },
+  { name: 'create_script', description: "Crée un script et l'attache à un objet (ou à la Scène). Langage maxycode (fichier .mc, blocs en texte), javascript (fichier .js : export default class extends Maxy.Script { start() {} update(dt) {} }) ou python (fichier .py, Python 3 : from maxycode import Script, maxy, vars ; class Joueur(Script) avec start(self), update(self, dt), on_click(self), on_message(self, msg, data) ; self.x, self.move_forward(), maxy.key('d'), maxy.axis('horizontal'), vars['score']).", schema: obj({ ...P, ...SC, name: { type: 'string', description: 'Nom du script, par exemple Joueur' }, language: { type: 'string', enum: ['maxycode', 'javascript', 'python'] }, code: { type: 'string', description: 'Contenu du script (facultatif : un modèle est écrit sinon).' }, attach_to: { type: 'string', description: "Nom de l'objet qui exécute le script, ou \"stage\" pour la Scène. Facultatif." } }, ['name', 'language']), eager: true },
   { name: 'add_object', description: `Ajoute un objet à une scène. 2D : kind "sprite" (x, y en pixels, scène de 480 x 360 centrée en 0,0). 3D : kind parmi ${KINDS_3D.join(', ')} (position [x, y, z]). Pour un modèle 3D, donne model (chemin d'un .glb du projet, voir import_library_asset). Pour des particules, preset parmi ${PARTICLES.join(', ')}.`, schema: obj({ ...P, ...SC, kind: { type: 'string' }, name: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, position: { type: 'array', items: { type: 'number' }, description: '3D : [x, y, z]' }, costume: { type: 'string', description: "2D : image du projet (sinon le lutin par défaut)" }, model: { type: 'string' }, preset: { type: 'string' }, color: { type: 'string', description: '3D : couleur #rrggbb' }, physics: { type: 'boolean', description: '3D : active la physique (gravité, collisions)' } }, ['kind', 'name']) },
   { name: 'update_object', description: "Modifie un objet d'une scène : les champs donnés sont fusionnés (par exemple {\"position\": [0, 2, 0]}, {\"mesh\": {\"color\": \"#ff0000\"}}, {\"x\": 100, \"size\": 50}, {\"rigidbody\": {\"enabled\": true}}). Lis d'abord la scène pour connaître les champs.", schema: obj({ ...P, ...SC, name: { type: 'string' }, changes: { type: 'object', description: 'Champs à modifier' } }, ['name', 'changes']) },
   { name: 'remove_object', description: "Supprime un objet d'une scène (et ses enfants en 3D).", schema: obj({ ...P, ...SC, name: { type: 'string' } }, ['name']) },
@@ -205,11 +205,12 @@ async function callTool(ctx, name, a = {}) {
     case 'create_script': {
       const dir = await ctx.project(a.project);
       const { type } = projectInfo(dir);
-      const js = a.language === 'javascript';
-      const base = String(a.name || 'Script').replace(/[<>:"/\\|?*]/g, '').replace(/\.(sc|js)$/i, '').trim() || 'Script';
-      const rel = `scripts/${base}.${js ? 'js' : 'sc'}`;
+      const js = a.language === 'javascript', py = a.language === 'python';
+      const base = String(a.name || 'Script').replace(/[<>:"/\\|?*]/g, '').replace(/\.(sc|js|py)$/i, '').trim() || 'Script';
+      const rel = `scripts/${base}.${js ? 'js' : py ? 'py' : 'sc'}`;
       let code = a.code;
       if (js) { const t = await ensureJsTypes(dir, ctx.rootDir); if (!code) code = t.jsTemplate(type, base); }
+      else if (py) { if (!code) code = (await ensureJsTypes(dir, ctx.rootDir)).pyTemplate(type, base); }
       else if (!code) code = 'when app run\n';
       const full = safe(dir, rel);
       if (ctx.before) ctx.before(dir, rel);
