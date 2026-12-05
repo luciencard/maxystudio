@@ -13,6 +13,15 @@ const { TOOLS, callTool, CFG } = require('./maxy-tools.js');
 const BRIDGE = process.env.MAXY_BRIDGE || '';
 const VERSION = (() => { try { return require('./package.json').version; } catch { return '2'; } })();
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+// Nom affiché de chaque outil dans Claude, ChatGPT, Gemini (l'identifiant, lui, ne change pas).
+const TITLES = {
+  maxystudio_status: 'Projets ouverts', get_guide: 'Guide MaxyStudio', get_project: 'Résumé du projet', list_files: 'Fichiers du projet',
+  read_file: 'Lire un fichier', write_file: 'Écrire un fichier', create_script: 'Créer un script', add_object: 'Ajouter un objet',
+  update_object: 'Modifier un objet', remove_object: 'Supprimer un objet', create_scene: 'Créer une scène', search_library: 'Chercher dans la bibliothèque',
+  import_library_asset: 'Importer un asset', run_game: 'Lancer le jeu', stop_game: 'Arrêter le jeu', get_console: 'Lire la console', screenshot: 'Capture du jeu'
+};
+const READ_ONLY = new Set(['maxystudio_status', 'get_guide', 'get_project', 'list_files', 'read_file', 'search_library', 'get_console', 'screenshot']);
+const ICONS = [{ src: 'https://maxygame.web.app/engine-favicon.svg', mimeType: 'image/svg+xml' }];
 
 // ---------- Pont vers MaxyStudio ouvert ----------
 function bridgeInfo() { try { return JSON.parse(fs.readFileSync(BRIDGE, 'utf8')); } catch { return null; } }
@@ -71,13 +80,13 @@ async function handle(msg) {
         return ok(id, {
           protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'maxystudio', title: 'MaxyStudio', version: VERSION },
+          serverInfo: { name: 'maxystudio', title: 'MaxyStudio', version: VERSION, websiteUrl: 'https://maxygame.web.app/telecharger/', icons: ICONS },
           instructions: "MaxyStudio est un moteur de jeu 2D/3D (Windows, macOS, Linux). Commence par maxystudio_status puis get_guide. Les scripts sont en MaxyCode (.mc, blocs Scratch en texte), en JavaScript (.js, classe Maxy.Script) ou en Python 3 (.py, paquet maxycode déjà installé : from maxycode import Script, maxy). Utilise create_script, add_object et update_object plutôt que d'éditer les scènes à la main. Après une modification, lance run_game pour lire la console, puis screenshot pour voir le jeu."
         });
       }
       case 'ping': return ok(id, {});
       case 'tools/list':
-        return ok(id, { tools: TOOLS.map(t => ({ name: t.name, description: t.description, inputSchema: t.schema })) });
+        return ok(id, { tools: TOOLS.map(t => ({ name: t.name, title: TITLES[t.name] || t.name, description: t.description, inputSchema: t.schema, annotations: { title: TITLES[t.name] || t.name, readOnlyHint: READ_ONLY.has(t.name), destructiveHint: t.name === 'remove_object', openWorldHint: false } })) });
       case 'tools/call': {
         try {
           const r = await callTool(ctx, params.name, params.arguments || {});
